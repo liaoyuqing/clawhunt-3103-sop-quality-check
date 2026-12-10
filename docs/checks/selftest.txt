@@ -1,4 +1,8 @@
-$ python check_sop_data_quality.py --selftest
+# 离线自检（不连数据库）
+
+命令：`python check_sop_data_quality.py --selftest`
+
+```text
 [selftest] PASS dsn-uri user=sop_ro host=db.example.internal port=5432 dbname=member_space
 [selftest] PASS dsn-keyword+redact
 [selftest] PASS readonly-scan
@@ -13,4 +17,6 @@ $ python check_sop_data_quality.py --selftest
 [selftest] PASS privilege-check select/missing -> exit 3
 [selftest] PASS exit-mapping 0/1/2
 [selftest] PASS 13 checks, exit 0
-EXIT=0
+```
+
+退出码：0

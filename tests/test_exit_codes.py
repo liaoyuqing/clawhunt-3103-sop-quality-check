@@ -84,6 +84,15 @@ def test_invalid_schema_name_exits_two(run_case):
     assert "[config]" in proc.stderr
     assert report is None
 
+def test_privilege_failure_exits_three_before_readonly(run_case):
+    """空 schema 缺目标表：先退出 3，输出里不应出现进入只读事务的标记。"""
+    proc, report = run_case("exit-privilege", dataset=None)
+    assert proc.returncode == 3
+    assert "[privilege]" in proc.stdout
+    assert "目标表不存在" in proc.stderr
+    assert "[readonly]" not in proc.stdout
+    assert report is None
+
 def test_format_json_writes_only_the_json_report(run_case, tmp_path):
     proc, report = run_case("fmt-json", dataset="clean", extra=["--format", "json"])
     assert (tmp_path / "report-fmt-json.json").exists()

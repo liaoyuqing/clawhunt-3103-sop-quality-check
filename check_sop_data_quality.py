@@ -293,9 +293,11 @@ def evaluate_privileges(user, schema, can_create, table_flags):
 
 
 def check_privileges(conn):
-    """连库后先验证身份与对象权限：缺表或缺 SELECT 时由 main 返回退出码 3。"""
+    """进入只读事务前先验证身份与对象权限：缺表或缺 SELECT 时由 main 返回退出码 3。
+
+    这一步在普通会话执行，避免先设事务只读、再因权限查询失败而误判。
+    """
     with conn.cursor() as cur:
-        assert_readonly(cur)
         cur.execute(PRIVILEGE_SQL)
         user, schema, can_create = cur.fetchone()
         table_flags = []
@@ -318,17 +320,23 @@ def assert_readonly(cur):
         raise ConfigError("只读事务未生效（transaction_read_only=" + flag + "），拒绝继续查询")
 
 
-def connect_readonly(params, schema):
+def connect_session(params, schema):
+    """普通会话：先只设置 search_path，权限检查通过后再切只读。"""
     connect_kwargs = dict(params)
     connect_kwargs.setdefault("connect_timeout", "15")
     conn = psycopg.connect(autocommit=True, **connect_kwargs)
     with conn.cursor() as cur:
-        cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-        cur.execute("SET statement_timeout = 60000")
         if schema:
             cur.execute("SET search_path TO " + quote_ident(schema))
-        assert_readonly(cur)
     return conn
+
+
+def enter_readonly(conn):
+    """权限检查通过后才进入只读事务：先设会话默认只读，再断言生效。"""
+    with conn.cursor() as cur:
+        cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+        cur.execute("SET statement_timeout = 60000")
+        assert_readonly(cur)
 
 
 def server_version(conn):
@@ -1091,7 +1099,7 @@ def main(argv=None):
         print("[config] " + str(exc), file=sys.stderr)
         return EXIT_CONFIG
     try:
-        conn = connect_readonly(params, args.schema)
+        conn = connect_session(params, args.schema)
     except ConfigError as exc:
         print("[config] " + str(exc), file=sys.stderr)
         return EXIT_CONFIG
@@ -1132,6 +1140,10 @@ def main(argv=None):
         conn.close()
         return EXIT_PRIVILEGE
     try:
+        enter_readonly(conn)
+        with conn.cursor() as cur:
+            cur.execute("SHOW transaction_read_only")
+            print("[readonly] transaction_read_only=" + str(cur.fetchone()[0]))
         version = server_version(conn)
         before = table_counts(conn)
         results, errors = run_all_rules(conn, rules, args.sample_limit)

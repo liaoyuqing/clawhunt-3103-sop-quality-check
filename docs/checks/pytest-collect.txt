@@ -1,2 +1,9 @@
-$ python -m pytest tests --collect-only -q
-73 tests collected in 0.03s
+# 测试收集
+
+命令：`python -m pytest tests --collect-only -q`
+
+```text
+74 tests collected in 0.11s
+```
+
+拆分：离线 31 条（`-m "not db"`），数据库 43 条（`-m db`）。

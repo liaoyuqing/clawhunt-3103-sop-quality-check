@@ -4,7 +4,8 @@
 
 ```text
 [db] user=postgres host=db.example.internal port=5433 dbname=dazi_test16
-[privilege] user=postgres schema=t3103_r5_4c7f3e1e can_create=yes select=ok
+[privilege] user=postgres schema=t3103_r5_51851b76 can_create=yes select=ok
+[readonly] transaction_read_only=on
 [Q01] blocker hits=3    samples=3   HIT
 [Q02] blocker hits=2    samples=2   HIT
 [Q03] warning hits=4    samples=4   HIT
@@ -25,11 +26,9 @@
 
 ## 受限角色（仅有 schema USAGE、无 SELECT）
 
-DSN 通过 `options='-c role=...'` 切换角色：`[db]` 显示连接账户，`[privilege]` 显示 `current_user` 的实际权限。
-
 ```text
 [db] user=postgres host=db.example.internal port=5433 dbname=dazi_test16
-[privilege] user=sop_ro schema=t3103_r5_4c7f3e1e can_create=no select=missing
+[privilege] user=sop_ro schema=t3103_r5_51851b76 can_create=no select=missing
 [privilege] 缺少 SELECT 权限：org、site、staff_account、sop_template_version、sop_instance、sop_step_run；请执行 GRANT SELECT ON TABLE <表> TO sop_ro 后重试
 
 ```
