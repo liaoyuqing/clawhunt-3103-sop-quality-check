@@ -26,6 +26,8 @@ TZ = dt.timezone(dt.timedelta(hours=8))
 NS = uuid.UUID("2f1c9f43-8c1e-4d5a-9d1a-1f6b0c7d2e33")
 TEMPLATE_KEY = "member-onboarding"
 DATASETS = ("clean", "bad", "warnings")
+# 反向依赖顺序：先删引用方，再删被引用方，最后删 schema（不使用级联删除）。
+DROP_ORDER = ("sop_step_run", "sop_instance", "sop_template_version", "staff_account", "site", "org")
 
 
 def uid(label):
@@ -271,8 +273,16 @@ def create_schema(dsn, schema):
 
 
 def drop_schema(dsn, schema):
+    """先按依赖反序删表，再删 schema；不使用级联删除，避免误删 schema 外的对象。"""
+    qualified = quote_ident(schema)
     with connect(dsn) as conn:
-        conn.execute("DROP SCHEMA IF EXISTS " + quote_ident(schema) + " CASCADE")
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (schema,))
+            if cur.fetchone() is None:
+                return
+        for table in DROP_ORDER:
+            conn.execute("DROP TABLE IF EXISTS " + qualified + "." + quote_ident(table))
+        conn.execute("DROP SCHEMA IF EXISTS " + qualified)
 
 
 def reset_schema(dsn, schema):

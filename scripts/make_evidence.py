@@ -3,7 +3,7 @@
 
 用法：
     SOP_DB_DSN='postgresql://...' python scripts/make_evidence.py --schema t3103_evidence
-说明：schema 是一次性 schema，脚本结束时 DROP CASCADE，不碰 public。
+说明：schema 是一次性 schema，脚本结束时先按依赖反序删表、再删 schema（不带级联删除），不碰 public。
 """
 
 import argparse
