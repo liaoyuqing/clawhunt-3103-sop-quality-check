@@ -167,7 +167,7 @@ def test_cli_selftest_passes_without_dsn(tmp_path):
     env["PYTHONIOENCODING"] = "utf-8"
     proc = _run_cli(["--selftest"], env=env, tmp_path=tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert "[selftest] PASS 12 checks, exit 0" in proc.stdout
+    assert "[selftest] PASS 13 checks, exit 0" in proc.stdout
     assert "[selftest] FAIL" not in proc.stdout + proc.stderr
 
 
@@ -207,13 +207,22 @@ def test_password_equals_token_is_rejected():
         checker.reject_cli_password(args, {}, ["--dsn", "host=h password=x user=u dbname=d"])
 
 
-def test_pgpassword_environment_is_not_read(monkeypatch):
-    monkeypatch.setenv("PGPASSWORD", "must-not-be-used")
+def test_pgpassword_read_once_then_removed(monkeypatch):
+    monkeypatch.setenv("PGPASSWORD", "env-secret")
     args = types.SimpleNamespace(dsn=None, password_file=None)
     params = {}
     checker.apply_password(args, params)
-    assert "password" not in params
+    assert params["password"] == "env-secret"
     assert "PGPASSWORD" not in os.environ
+
+
+def test_cli_selftest_rules_passes_without_dsn(tmp_path):
+    env = {key: value for key, value in os.environ.items() if key != "SOP_DB_DSN"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = _run_cli(["--selftest-rules"], env=env, tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 exit=1" in proc.stdout
+    assert "[selftest-rules] PASS 6 datasets, exit 0" in proc.stdout
 
 
 def test_privilege_missing_select_fails():

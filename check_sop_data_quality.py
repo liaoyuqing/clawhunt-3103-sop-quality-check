@@ -8,8 +8,8 @@
     python check_sop_data_quality.py --format json --rules Q01,Q05
 
 连接串由 --dsn 或环境变量 SOP_DB_DSN 提供（PostgreSQL DSN）。
-口令优先级：--password-file 文件 > SOP_DB_DSN 完整连接串 > ~/.pgpass。
-不读取 PGPASSWORD；检测到命令行参数携带口令时拒绝运行（退出码 2）。
+口令优先级：--password-file 文件 > SOP_DB_DSN 完整连接串 > PGPASSWORD 环境变量 > ~/.pgpass。
+PGPASSWORD 是标准 libpq 变量：连接前读取一次并立即从进程环境移除；检测到命令行参数携带口令时拒绝运行（退出码 2）。
 
 数据库连接串只从环境变量 SOP_DB_DSN 或 --dsn 读取，不写进报告、日志与代码。
 本脚本对数据库只发 SET（会话设置）与 SELECT，不写任何业务表。
@@ -84,12 +84,17 @@ def parse_args(argv):
     parser.add_argument(
         "--password-file",
         default=None,
-        help="从文件首行读取口令；不读 PGPASSWORD，禁止把口令写进命令行",
+        help="从文件首行读取口令；禁止把口令写进命令行",
     )
     parser.add_argument(
         "--selftest",
         action="store_true",
         help="离线自测：不连数据库、不读环境变量，用内置假查询结果跑通统计/样例/级别/对账/报告/退出码全链路",
+    )
+    parser.add_argument(
+        "--selftest-rules",
+        action="store_true",
+        help="离线规则自证：用内置 sqlite 内存库建最小表、灌 6 组固定样本，复用 execute_rule 跑 Q01–Q06",
     )
     return parser.parse_args(argv)
 
@@ -248,10 +253,21 @@ def reject_cli_password(args, params, argv=None):
 
 
 def apply_password(args, params):
-    """按 --password-file > 连接串 > ~/.pgpass 的顺序取口令；显式不读 PGPASSWORD。"""
-    os.environ.pop("PGPASSWORD", None)
+    """按 --password-file > 连接串 > PGPASSWORD > ~/.pgpass 取口令。
+
+    PGPASSWORD 是标准 libpq 变量：只在建立连接前读取一次，随即从进程环境移除，
+    避免后续子进程或异常栈继续持有该变量。
+    """
     if args.password_file:
         params["password"] = read_password_file(args.password_file)
+        os.environ.pop("PGPASSWORD", None)
+        return
+    if params.get("password"):
+        os.environ.pop("PGPASSWORD", None)
+        return
+    env_password = os.environ.pop("PGPASSWORD", None)
+    if env_password:
+        params["password"] = env_password
 
 
 PRIVILEGE_SQL = (
@@ -334,19 +350,33 @@ def table_counts(conn):
     return counts
 
 
-def execute_rule(conn, rule, sample_limit):
+def execute(sql, conn, params=None, check_readonly=False):
+    """执行一条 SQL 并取回全部行；与连接实现无关（psycopg / sqlite3 均可）。
+
+    check_readonly=True 时在查询前断言只读事务（仅 PostgreSQL 路径使用）。
+    """
+    cur = conn.cursor()
+    try:
+        if check_readonly:
+            assert_readonly(cur)
+        if params is None:
+            cur.execute(sql)
+        else:
+            cur.execute(sql, params)
+        return cur.fetchall()
+    finally:
+        cur.close()
+
+
+def execute_rule(conn, rule, sample_limit, check_readonly=True):
+    """执行单条规则：复用 execute()，先计数再取样例；sqlite 自测传 check_readonly=False。"""
     counted = "SELECT count(*) FROM (" + rule["sql"] + ") AS hit_rows"
     sampled = (
         "SELECT record_id FROM (" + rule["sql"] + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(int(sample_limit))
     )
-    with conn.cursor() as cur:
-        assert_readonly(cur)
-        cur.execute(counted)
-        total = cur.fetchone()[0]
-        assert_readonly(cur)
-        cur.execute(sampled)
-        samples = [row[0] for row in cur.fetchall()]
+    total = execute(counted, conn, check_readonly=check_readonly)[0][0]
+    samples = [row[0] for row in execute(sampled, conn, check_readonly=check_readonly)]
     return total, samples
 
 
@@ -686,6 +716,9 @@ class _SelftestCursor:
     def fetchall(self):
         return list(self.rows)
 
+    def close(self):
+        return None
+
 
 class _SelftestConnection:
     """离线假连接：实现 checker 用到的 autocommit/cursor/transaction 接口。"""
@@ -704,6 +737,189 @@ class _SelftestConnection:
 
     def close(self):
         return None
+
+
+SQLITE_SCHEMA = """
+CREATE TABLE org (id TEXT PRIMARY KEY, name TEXT);
+CREATE TABLE site (id TEXT PRIMARY KEY, org_id TEXT, name TEXT);
+CREATE TABLE staff_account (id TEXT PRIMARY KEY, org_id TEXT, display_name TEXT, status TEXT, disabled_at TEXT, created_at TEXT);
+CREATE TABLE sop_template_version (id TEXT PRIMARY KEY, org_id TEXT, template_key TEXT, version_no INTEGER, published_at TEXT, created_at TEXT, deleted_at TEXT);
+CREATE TABLE sop_instance (id TEXT PRIMARY KEY, org_id TEXT, site_id TEXT, template_key TEXT, version_no INTEGER, status TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, created_by TEXT, updated_at TEXT, deleted_at TEXT);
+CREATE TABLE sop_step_run (id TEXT PRIMARY KEY, instance_id TEXT, org_id TEXT, site_id TEXT, step_key TEXT, status TEXT, assignee_id TEXT, started_at TEXT, finished_at TEXT, due_at TEXT, skip_reason_code TEXT, skip_reason_text TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT);
+"""
+
+SQLITE_INSTANCE_COLUMNS = (
+    "id", "org_id", "site_id", "template_key", "version_no", "status",
+    "started_at", "finished_at", "created_at", "created_by", "updated_at", "deleted_at",
+)
+SQLITE_STEP_COLUMNS = (
+    "id", "instance_id", "org_id", "site_id", "step_key", "status", "assignee_id",
+    "started_at", "finished_at", "due_at", "skip_reason_code", "skip_reason_text",
+    "created_at", "updated_at", "deleted_at",
+)
+
+
+def _si(iid, status, created, finished=None, deleted=None):
+    """sqlite 样本：一条 sop_instance。"""
+    return (iid, "org-1", "site-1", "member-onboarding", 1, status, None, finished, created, None, None, deleted)
+
+
+def _ss(sid, iid, key, status, started=None, finished=None, due=None, code=None, text=None, deleted=None):
+    """sqlite 样本：一条 sop_step_run。"""
+    return (sid, iid, "org-1", "site-1", key, status, None, started, finished, due, code, text, "2026-01-01 00:00:00", None, deleted)
+
+
+def _expect(q01=0, q02=0, q03=0, q04=0, q05=0, q06=0):
+    return {"Q01": q01, "Q02": q02, "Q03": q03, "Q04": q04, "Q05": q05, "Q06": q06}
+
+
+def sqlite_cases():
+    """6 组固定样本：clean、bad 全类型、null 密集、软删、取消态、越界日期。
+
+    bad 组逐条复刻真库埋错集的 Q01–Q06 命中数（3/2/4/2/1/2），
+    其余组验证 NULL、软删、取消态与边界日期不会被误报。
+    """
+    clean = (
+        "clean",
+        [_si("c-i1", "running", "2026-01-01 09:00:00"),
+         _si("c-i2", "completed", "2026-01-01 09:00:00", finished="2026-01-02 09:00:00")],
+        [_ss("c-s1", "c-i1", "a", "completed", started="2026-01-01 10:00:00", finished="2026-01-01 11:00:00"),
+         _ss("c-s2", "c-i1", "b", "skipped", code="客户取消", text=""),
+         _ss("c-s3", "c-i2", "a", "completed", started="2026-01-01 10:00:00", finished="2026-01-02 09:00:00", due="2026-01-05 09:00:00"),
+         _ss("c-s4", "c-i2", "b", "skipped", code=None, text="客户临时取消")],
+        _expect(),
+    )
+    bad = (
+        "bad",
+        [_si("b-i1", "completed", "2026-02-01 09:00:00"),
+         _si("b-i2", "completed", "2026-02-01 09:00:00"),
+         _si("b-i3", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
+         _si("b-i4", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
+         _si("b-i5", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
+         _si("b-i6", "running", "2026-03-01 09:00:00"),
+         _si("b-i7", "running", "2026-02-01 09:00:00")],
+        [_ss("b-s1", "b-i7", "q01a", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 09:00:00"),
+         _ss("b-s2", "b-i7", "q01b", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 10:00:00"),
+         _ss("b-s3", "b-i7", "q01c", "completed", started="2026-02-02 12:00:00", finished="2026-02-02 11:00:00"),
+         _ss("b-s4", "b-i3", "q03a", "skipped"),
+         _ss("b-s5", "b-i3", "q03b", "skipped", code="", text=""),
+         _ss("b-s6", "b-i3", "q03c", "skipped", code="   ", text=""),
+         _ss("b-s7", "b-i3", "q03d", "skipped", code=None, text=None),
+         _ss("b-s8", "b-i4", "dup", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00"),
+         _ss("b-s9", "b-i4", "dup", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00"),
+         _ss("b-s10", "b-i5", "q05", "pending"),
+         _ss("b-s11", "b-i6", "q06a", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-20 09:00:00"),
+         _ss("b-s12", "b-i6", "q06b", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-21 09:00:00")],
+        _expect(q01=3, q02=2, q03=4, q04=2, q05=1, q06=2),
+    )
+    nulls = (
+        "null",
+        [_si("n-i1", "completed", "2026-04-01 09:00:00"),
+         _si("n-i2", "completed", "2026-04-01 09:00:00", finished="2026-04-02 09:00:00")],
+        [_ss("n-s1", "n-i2", "q03a", "skipped"),
+         _ss("n-s2", "n-i2", "q03b", "skipped", code="   ", text=""),
+         _ss("n-s3", "n-i2", "null-start", "completed", finished="2026-04-01 10:00:00"),
+         _ss("n-s4", "n-i2", "null-finish", "completed", started="2026-04-01 10:00:00")],
+        _expect(q02=1, q03=2),
+    )
+    soft = (
+        "soft-delete",
+        [_si("d-i1", "completed", "2026-05-01 09:00:00", deleted="2026-05-02 09:00:00"),
+         _si("d-i2", "completed", "2026-05-01 09:00:00", finished="2026-05-02 09:00:00", deleted="2026-05-02 09:00:00"),
+         _si("d-i3", "running", "2026-05-01 09:00:00")],
+        [_ss("d-s1", "d-i3", "q01", "completed", started="2026-05-02 10:00:00", finished="2026-05-02 09:00:00", deleted="2026-05-02 09:00:00"),
+         _ss("d-s2", "d-i3", "q03", "skipped", deleted="2026-05-02 09:00:00"),
+         _ss("d-s3", "d-i3", "dup", "completed", deleted="2026-05-02 09:00:00"),
+         _ss("d-s4", "d-i3", "dup", "completed", deleted="2026-05-02 09:00:00"),
+         _ss("d-s5", "d-i2", "q06", "completed", due="2026-04-01 09:00:00", deleted="2026-05-02 09:00:00"),
+         _ss("d-s6", "d-i2", "q05", "pending")],
+        _expect(),
+    )
+    cancelled = (
+        "cancelled",
+        [_si("x-i1", "completed", "2026-06-01 09:00:00", finished="2026-06-02 09:00:00")],
+        [_ss("x-s1", "x-i1", "dup", "completed", started="2026-06-01 09:00:00", finished="2026-06-01 10:00:00"),
+         _ss("x-s2", "x-i1", "dup", "cancelled"),
+         _ss("x-s3", "x-i1", "skip", "skipped", code="客户取消"),
+         _ss("x-s4", "x-i1", "pending", "cancelled")],
+        _expect(),
+    )
+    boundary = (
+        "out-of-range",
+        [_si("o-i1", "running", "2026-07-10 09:00:00"),
+         _si("o-i2", "running", "2026-07-10 09:00:00")],
+        [_ss("o-s1", "o-i1", "q06", "completed", started="2026-07-01 09:00:00", finished="2026-07-02 09:00:00", due="2026-07-09 09:00:00"),
+         _ss("o-s2", "o-i2", "due-equal", "completed", started="2026-07-01 09:00:00", finished="2026-07-02 09:00:00", due="2026-07-10 09:00:00"),
+         _ss("o-s3", "o-i2", "due-null", "completed", started="2026-07-01 09:00:00", finished="2026-07-02 09:00:00"),
+         _ss("o-s4", "o-i2", "q01", "completed", started="2026-07-03 10:00:00", finished="2026-07-03 09:00:00"),
+         _ss("o-s5", "o-i2", "start-equal", "completed", started="2026-07-03 09:00:00", finished="2026-07-03 09:00:00")],
+        _expect(q01=1, q06=1),
+    )
+    return [clean, bad, nulls, soft, cancelled, boundary]
+
+
+def _insert_sqlite(conn, table, columns, rows):
+    if not rows:
+        return
+    placeholders = ", ".join("?" for _ in columns)
+    conn.executemany(
+        "INSERT INTO " + table + " (" + ", ".join(columns) + ") VALUES (" + placeholders + ")",
+        rows,
+    )
+
+
+def run_selftest_rules():
+    """离线规则自证：sqlite 内存库 + 6 组固定样本，直接复用 execute_rule 跑 Q01–Q06。"""
+    import sqlite3
+
+    rule_ids = ("Q01", "Q02", "Q03", "Q04", "Q05", "Q06")
+    try:
+        rules = [rule for rule in load_rules(None) if rule["id"] in rule_ids]
+        assert [rule["id"] for rule in rules] == list(rule_ids), "规则文件缺失 Q01–Q06"
+        totals = {rule_id: 0 for rule_id in rule_ids}
+        checks = 0
+        for name, instances, steps, expected in sqlite_cases():
+            conn = sqlite3.connect(":memory:")
+            try:
+                conn.executescript(SQLITE_SCHEMA)
+                _insert_sqlite(conn, "sop_instance", SQLITE_INSTANCE_COLUMNS, instances)
+                _insert_sqlite(conn, "sop_step_run", SQLITE_STEP_COLUMNS, steps)
+                results = []
+                for rule in rules:
+                    hits, samples = execute_rule(conn, rule, SAMPLE_LIMIT, check_readonly=False)
+                    entry = {
+                        "id": rule["id"], "name": rule["name"], "level": rule["level"],
+                        "target": rule["target"], "fix": rule["fix"], "sql_file": rule["sql_file"],
+                        "hits": hits, "samples": samples,
+                        "samples_truncated": hits > len(samples), "error": None,
+                    }
+                    for field in ("id", "name", "level", "target", "fix", "hits", "samples", "samples_truncated", "error"):
+                        assert field in entry, "报表字段缺失：" + field
+                    assert len(samples) == min(hits, SAMPLE_LIMIT)
+                    inserted = {row[0] for row in (instances + steps)}
+                    assert all(sample in inserted for sample in samples), "样例 ID 不在样本中"
+                    results.append(entry)
+                actual = {entry["id"]: entry["hits"] for entry in results}
+                assert actual == expected, name + " 期望 " + str(expected) + " 实际 " + str(actual)
+                summary = summarize(results)
+                assert summary["total_hits"] == sum(expected.values()), name + " 汇总不一致"
+                assert summary["blockers"] == sum(expected[q] for q in ("Q01", "Q02", "Q04", "Q05")), name + " blocker 不一致"
+                assert summary["warnings"] == sum(expected[q] for q in ("Q03", "Q06")), name + " warning 不一致"
+                code = decide_exit_code(summary, [], False)
+                assert code == (EXIT_BLOCKER if summary["blockers"] else EXIT_OK), name + " 退出码不一致"
+                for rule_id, value in actual.items():
+                    totals[rule_id] += value
+                checks += 1
+                print("[selftest-rules] " + name + " " + " ".join(q + "=" + str(actual[q]) for q in rule_ids) + " exit=" + str(code))
+            finally:
+                conn.close()
+        assert totals == {"Q01": 4, "Q02": 3, "Q03": 6, "Q04": 2, "Q05": 1, "Q06": 3}, "累计命中不一致：" + str(totals)
+        print("[selftest-rules] totals " + " ".join(q + "=" + str(totals[q]) for q in rule_ids))
+        print("[selftest-rules] PASS " + str(checks) + " datasets, exit 0")
+        return EXIT_OK
+    except AssertionError as exc:
+        print("[selftest-rules] FAIL " + (str(exc) or "assertion failed"), file=sys.stderr)
+        return EXIT_BLOCKER
 
 
 def run_selftest():
@@ -821,6 +1037,13 @@ def run_selftest():
                 pass
             ok("password-file", "first line + empty rejected")
 
+        os.environ["PGPASSWORD"] = "env-secret"
+        env_params = {}
+        apply_password(SimpleNamespace(password_file=None, dsn=None), env_params)
+        assert env_params["password"] == "env-secret"
+        assert "PGPASSWORD" not in os.environ
+        ok("pgpassword-once", "read once + removed")
+
         try:
             reject_cli_password(SimpleNamespace(dsn="postgresql://u@h/db"), {"password": "x"}, [])
             raise AssertionError("命令行口令应被拒绝")
@@ -852,6 +1075,8 @@ def run_selftest():
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.selftest_rules:
+        return run_selftest_rules()
     if args.selftest:
         return run_selftest()
     try:

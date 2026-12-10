@@ -1,4 +1,5 @@
-﻿[selftest] PASS dsn-uri user=sop_ro host=db.example.internal port=5432 dbname=member_space
+$ python check_sop_data_quality.py --selftest
+[selftest] PASS dsn-uri user=sop_ro host=db.example.internal port=5432 dbname=member_space
 [selftest] PASS dsn-keyword+redact
 [selftest] PASS readonly-scan
 [selftest] PASS hits+truncation Q01 25->20 samples
@@ -7,7 +8,9 @@
 [selftest] PASS reconcile match + mismatch
 [selftest] PASS report-render markdown+json fields
 [selftest] PASS password-file first line + empty rejected
+[selftest] PASS pgpassword-once read once + removed
 [selftest] PASS cli-password rejected -> exit 2
 [selftest] PASS privilege-check select/missing -> exit 3
 [selftest] PASS exit-mapping 0/1/2
-[selftest] PASS 12 checks, exit 0
+[selftest] PASS 13 checks, exit 0
+EXIT=0

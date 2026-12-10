@@ -11,7 +11,7 @@ WITH dup AS (
     GROUP BY s.instance_id, s.step_key
     HAVING count(*) > 1
 )
-SELECT s.id::text AS record_id
+SELECT CAST(s.id AS text) AS record_id
 FROM sop_step_run AS s
 JOIN dup AS d ON d.instance_id = s.instance_id AND d.step_key = s.step_key
 WHERE s.deleted_at IS NULL

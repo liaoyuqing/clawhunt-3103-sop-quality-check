@@ -3,7 +3,7 @@
 -- level: blocker
 -- target: sop_instance
 -- fix: 核对实例状态与步骤状态谁是准的；步骤未做完就把实例回退为 in_progress，不要带着 pending 步骤报完成。
-SELECT i.id::text AS record_id
+SELECT CAST(i.id AS text) AS record_id
 FROM sop_instance AS i
 WHERE i.deleted_at IS NULL
   AND i.status = 'completed'

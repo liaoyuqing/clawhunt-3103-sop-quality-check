@@ -1,0 +1,10 @@
+$ python check_sop_data_quality.py --selftest-rules
+[selftest-rules] clean Q01=0 Q02=0 Q03=0 Q04=0 Q05=0 Q06=0 exit=0
+[selftest-rules] bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 exit=1
+[selftest-rules] null Q01=0 Q02=1 Q03=2 Q04=0 Q05=0 Q06=0 exit=1
+[selftest-rules] soft-delete Q01=0 Q02=0 Q03=0 Q04=0 Q05=0 Q06=0 exit=0
+[selftest-rules] cancelled Q01=0 Q02=0 Q03=0 Q04=0 Q05=0 Q06=0 exit=0
+[selftest-rules] out-of-range Q01=1 Q02=0 Q03=0 Q04=0 Q05=0 Q06=1 exit=1
+[selftest-rules] totals Q01=4 Q02=3 Q03=6 Q04=2 Q05=1 Q06=3
+[selftest-rules] PASS 6 datasets, exit 0
+EXIT=0

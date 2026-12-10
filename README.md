@@ -37,19 +37,23 @@ pip install -r requirements-dev.txt
 
 ```bash
 python check_sop_data_quality.py --selftest
-# 最后一行：[selftest] PASS 12 checks, exit 0
+# 最后一行：[selftest] PASS 13 checks, exit 0
+
+python check_sop_data_quality.py --selftest-rules
+# 6 组固定样本跑 Q01–Q06；bad 组 Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2
+# 最后一行：[selftest-rules] PASS 6 datasets, exit 0
 
 python -m pytest -q -m "not db"
-# 30 passed, 42 deselected
+# 31 passed, 42 deselected
 ```
 
-`--selftest` 用内置假查询结果驱动与真实运行相同的代码路径，不打开任何 socket，也不读 `SOP_DB_DSN`；数据库相关用例都标了 `db` 标记，离线时用 `-m "not db"` 跳过。
+`--selftest` 用内置假查询结果驱动与真实运行相同的统计/样例/级别/对账/报告/退出码代码；`--selftest-rules` 再用标准库 sqlite3 建内存库（org/site/staff_account/sop_template_version/sop_instance/sop_step_run 最小表结构），灌入 clean、bad 全类型、null 密集、软删、取消态、越界日期 6 组固定样本，直接复用产品代码的 `execute()` / `execute_rule()` 跑 Q01–Q06 并断言逐条命中、样例与报表字段。两者都不打开 socket，也不读 `SOP_DB_DSN`；数据库相关用例都标了 `db` 标记，离线时用 `-m "not db"` 跳过。
 
 ## 连接串
 
 连接串只从环境变量 `SOP_DB_DSN`（或 `--dsn`）读取，不写进代码、报告和日志。报告里只记「来自环境变量」或「来自命令行」。
 
-口令来源按优先级：`--password-file <文件>`（首行，去尾部空白）→ `SOP_DB_DSN` 里的完整连接串（含口令）→ `~/.pgpass`。**不读取 `PGPASSWORD`**；检测到 `--dsn` 内含口令、或命令行参数里出现 `password=` 时直接退出码 2，避免口令进 shell 历史与进程列表。连接前脚本还会主动清掉进程里的 `PGPASSWORD`，防止 libpq 隐式使用。
+口令来源按优先级：`--password-file <文件>`（首行，去尾部空白）→ `SOP_DB_DSN` 里的完整连接串（含口令）→ `PGPASSWORD` 环境变量（标准 libpq 变量）→ `~/.pgpass`。脚本只在建立连接前读取 `PGPASSWORD` 一次并立即从进程环境移除，后续日志、报表、异常栈与子进程都拿不到它。检测到 `--dsn` 内含口令、或命令行参数里出现 `password=` 时直接退出码 2，避免口令进 shell 历史与进程列表。
 
 连接串用 `psycopg.conninfo.conninfo_to_dict` 解析，支持 `postgresql://` URI 与 `keyword=value` 两种写法，不做手工切分。口令含 `@ : / %` 或空格时：URI 写法按百分号编码（例如 `p%40ss`），keyword 写法用单引号包住（例如 `password='p@ss:/% word'`）。日志与错误信息只显示 `user/host/port/dbname`，口令一律不回显、不落盘。
 
@@ -108,7 +112,8 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 | `--strict` | 关 | warning 也按失败处理（退出码 1） |
 | `--quiet` | 关 | 不打印逐条结果，只打印汇总 |
 | `--selftest` | 关 | 离线自测：不连数据库、不读连接串，跑通统计/样例/级别/对账/报告/退出码全链路 |
-| `--password-file` | 空 | 从文件首行读取口令；不读 `PGPASSWORD`，拒绝命令行口令 |
+| `--selftest-rules` | 关 | 离线规则自证：sqlite 内存库 + 6 组样本，复用规则执行函数跑 Q01–Q06 |
+| `--password-file` | 空 | 从文件首行读取口令；拒绝命令行口令 |
 
 ## 退出码
 
@@ -188,11 +193,11 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 
 ```bash
 export SOP_DB_DSN='postgresql://checker@db.example.internal:5432/member_space'
-python -m pytest tests -q          # 全部 72 条
-python -m pytest tests -q -m "not db"   # 离线 30 条，不需要数据库
+python -m pytest tests -q          # 全部 73 条
+python -m pytest tests -q -m "not db"   # 离线 31 条，不需要数据库
 ```
 
-42 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 30 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 不被读取、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
+42 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 31 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
 
 没设 `SOP_DB_DSN` 时数据库相关用例自动 skip，离线用例照常跑。
 
@@ -234,8 +239,9 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `ac-states.log` | 三项验收标准的状态与对应证据路径 |
 | `check-runs.log` | 三次运行的完整控制台输出 |
 | `selftest.txt` | `--selftest` 离线自测的 PASS 行与退出码 |
+| `selftest-rules.txt` | `--selftest-rules` 六组样本的 Q01–Q06 命中矩阵与退出码 |
 | `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
-| `pytest-offline.txt` / `pytest-summary.txt` | 离线 30 条与全部 72 条用例的计数与退出码 |
+| `pytest-offline.txt` / `pytest-summary.txt` | 离线 31 条与全部 73 条用例的计数与退出码 |
 
 ## 许可
 
