@@ -5,7 +5,9 @@
 
 用法：
     python check_sop_data_quality.py --out-dir out --label bad
-    python check_sop_data_quality.py --dsn postgresql://checker@db.example.internal:5432/member_space --format json --rules Q01,Q05
+    python check_sop_data_quality.py --dsn "$SOP_DB_DSN" --format json --rules Q01,Q05
+
+连接串由 --dsn 或环境变量 SOP_DB_DSN 提供（PostgreSQL DSN），口令另行通过 PGPASSWORD 或 .pgpass 提供。
 
 数据库连接串只从环境变量 SOP_DB_DSN 或 --dsn 读取，不写进报告、日志与代码。
 本脚本对数据库只发 SET（会话设置）与 SELECT，不写任何业务表。
@@ -49,7 +51,7 @@ def parse_args(argv):
     parser.add_argument("--dsn", default=None, help="数据库连接串；缺省读环境变量 SOP_DB_DSN")
     parser.add_argument("--schema", default=None, help="把检查限定在一个 schema（测试与演示用）")
     parser.add_argument("--out-dir", default="out", help="报告输出目录，默认 out")
-    parser.add_argument("--label", default="run", help="报告文件名标签，产出 report-<label>.md/.json")
+    parser.add_argument("--label", default="run", help="报告文件名标签，默认产出 report-run.md 与 report-run.json")
     parser.add_argument("--rules", default=None, help="只跑指定规则，逗号分隔，例如 Q01,Q05")
     parser.add_argument("--format", default="both", choices=("md", "json", "both"), help="报告格式")
     parser.add_argument("--expect", default=None, help="期望命中数 JSON 文件，用于埋入数对账")

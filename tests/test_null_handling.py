@@ -13,6 +13,7 @@ from fixtures.datasets import (
 
 
 def _only_rule(report):
+    assert report is not None, "检查脚本没有产出 JSON 报告（多为连接失败或进程被中止）"
     assert len(report["rules"]) == 1
     return report["rules"][0]
 

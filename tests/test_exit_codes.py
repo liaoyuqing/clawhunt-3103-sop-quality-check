@@ -103,7 +103,7 @@ def test_format_json_writes_only_the_json_report(run_case, tmp_path):
 
 
 def test_format_md_writes_only_the_markdown_report(run_case, tmp_path):
-    proc, report = run_case("fmt-md", dataset="clean", extra=["--format", "md"])
+    proc, report = run_case("fmt-md", dataset="clean", extra=["--format", "md"], expect_report=False)
     assert (tmp_path / "report-fmt-md.md").exists()
     assert not (tmp_path / "report-fmt-md.json").exists()
     assert report is None

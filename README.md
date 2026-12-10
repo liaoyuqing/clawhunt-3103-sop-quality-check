@@ -36,8 +36,8 @@ pip install -r requirements-dev.txt
 连接串只从环境变量 `SOP_DB_DSN`（或 `--dsn`）读取，不写进代码、报告和日志。报告里只记「来自环境变量」或「来自命令行」。
 
 ```bash
-export SOP_DB_DSN='postgresql://checker:secret@db.example.internal:5432/member_space'
-# Windows PowerShell: $env:SOP_DB_DSN = 'postgresql://checker:secret@db.example.internal:5432/member_space'
+export SOP_DB_DSN='postgresql://checker@db.example.internal:5432/member_space'
+# Windows PowerShell: $env:SOP_DB_DSN = 'postgresql://checker@db.example.internal:5432/member_space'
 ```
 
 ## 快速开始
@@ -82,7 +82,7 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 | `--dsn` | 空 | 连接串；缺省读 `SOP_DB_DSN`，两者都没有时退出码 2 |
 | `--schema` | 空 | 把检查限定在一个 schema；不传则用连接默认 schema |
 | `--out-dir` | `out` | 报告输出目录 |
-| `--label` | `run` | 报告文件名标签，产出 `report-<label>.md` / `.json` |
+| `--label` | `run` | 报告文件名标签，默认产出 `report-run.md` / `report-run.json` |
 | `--rules` | 全部 | 只跑指定规则，逗号分隔，如 `Q01,Q05` |
 | `--format` | `both` | `md` / `json` / `both` |
 | `--expect` | 空 | 期望命中数 JSON，用于埋入数与命中数对账 |
@@ -142,16 +142,16 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 
 | 数据集 | 载入命令 | 规模 | 期望结果 |
 | --- | --- | --- | --- |
-| 干净 | `python fixtures/populate_clean.py --schema <s>` | 4 实例 / 9 步骤 | 全部 0 命中，退出码 0 |
-| 埋错 | `python fixtures/populate_bad.py --schema <s>` | 17 实例 / 35 步骤 | 22 命中（blocker 11 / warning 11），退出码 1 |
-| 只有 warning | `python fixtures/populate_warnings.py --schema <s>` | 5 实例 / 11 步骤 | 仅 Q03 命中 2 条，退出码 0 |
+| 干净 | `python fixtures/populate_clean.py --schema t3103_demo` | 4 实例 / 9 步骤 | 全部 0 命中，退出码 0 |
+| 埋错 | `python fixtures/populate_bad.py --schema t3103_demo` | 17 实例 / 35 步骤 | 22 命中（blocker 11 / warning 11），退出码 1 |
+| 只有 warning | `python fixtures/populate_warnings.py --schema t3103_demo` | 5 实例 / 11 步骤 | 仅 Q03 命中 2 条，退出码 0 |
 
 数据全部虚构：组织名是「虚构示例空间」，人名是「示例员工」，ID 由固定命名空间的 uuid5 生成，重复载入结果一致。载入脚本按 `--schema` 建一次性 schema 并写入桩表，不会碰 `public`。
 
 ## 测试
 
 ```bash
-export SOP_DB_DSN='postgresql://checker:secret@db.example.internal:5432/member_space'
+export SOP_DB_DSN='postgresql://checker@db.example.internal:5432/member_space'
 python -m pytest tests -q
 ```
 

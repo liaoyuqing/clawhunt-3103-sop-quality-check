@@ -1,9 +1,10 @@
-"""pytest 公共夹具：一次性 schema、数据集加载、检查脚本子进程调用。"""
+"""pytest 公共夹具：一次性 schema、数据集加载、检查脚本子进程调用（stdout/stderr 走临时文件，不用管道）。"""
 
 import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def schema(dsn):
 def run_case(dsn, schema, tmp_path):
     """跑一次检查脚本：dsn_mode=env 走环境变量，cli 走 --dsn，none 两者都不给。"""
 
-    def _run(label="run", dataset=None, extra=(), schema_arg=True, dsn_mode="env", dsn_override=None):
+    def _run(label="run", dataset=None, extra=(), schema_arg=True, dsn_mode="env", dsn_override=None, expect_report=True):
         if dataset:
             apply_dataset(dsn, schema, dataset)
         cmd = [sys.executable, str(ROOT / "check_sop_data_quality.py"), "--out-dir", str(tmp_path), "--label", label]
@@ -54,19 +55,39 @@ def run_case(dsn, schema, tmp_path):
         elif dsn_mode == "cli":
             cmd += ["--dsn", dsn if dsn_override is None else dsn_override]
         cmd += list(extra)
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            cwd=str(ROOT),
-        )
-        report = None
+        # 输出重定向到临时文件而不是管道：受限沙箱/被杀环境里管道缓冲区更容易出问题，
+        # 文件重定向只依赖普通文件 IO，进程被外部终止时也能拿到已写入的部分输出。
+        out_path = tmp_path / ("stdout-" + label + ".log")
+        err_path = tmp_path / ("stderr-" + label + ".log")
         json_path = tmp_path / ("report-" + label + ".json")
+        attempt = 0
+        while True:
+            with open(out_path, "w", encoding="utf-8", errors="replace") as out_f, \
+                    open(err_path, "w", encoding="utf-8", errors="replace") as err_f:
+                proc = subprocess.run(
+                    cmd,
+                    stdout=out_f,
+                    stderr=err_f,
+                    env=env,
+                    cwd=str(ROOT),
+                )
+            proc.stdout = out_path.read_text(encoding="utf-8", errors="replace")
+            proc.stderr = err_path.read_text(encoding="utf-8", errors="replace")
+            # 远端数据库偶发连接失败：退出码 2 且 stderr 有 [connect] 时重试，避免用例被瞬时抖动带崩
+            if proc.returncode == 2 and "[connect]" in proc.stderr and attempt < 2:
+                attempt += 1
+                time.sleep(1.5)
+                continue
+            break
+        report = None
         if json_path.exists():
             report = json.loads(json_path.read_text(encoding="utf-8"))
+        if report is None and expect_report and proc.returncode == 0:
+            raise AssertionError(
+                "检查脚本退出码 0 但没有写出 JSON 报告：rc=0"
+                + " stderr=" + (proc.stderr or "").strip()[:600]
+                + " stdout=" + (proc.stdout or "").strip()[:400]
+            )
         return proc, report
 
     return _run
