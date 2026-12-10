@@ -1,1 +1,2 @@
-63 tests collected in 0.03s
+$ python -m pytest tests --collect-only -q
+73 tests collected in 0.03s
