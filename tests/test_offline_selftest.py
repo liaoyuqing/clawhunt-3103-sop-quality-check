@@ -224,7 +224,7 @@ def test_cli_selftest_rules_passes_without_dsn(tmp_path):
     env["PYTHONIOENCODING"] = "utf-8"
     proc = _run_cli(["--selftest-rules"], env=env, tmp_path=tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert "bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 exit=1" in proc.stdout
+    assert "bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 Q07=3 Q08=2 Q09=1 Q10=2 exit=1" in proc.stdout
     assert "[selftest-rules] PASS 6 datasets, exit 0" in proc.stdout
 
 

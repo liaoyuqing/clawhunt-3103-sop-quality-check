@@ -40,14 +40,14 @@ python check_sop_data_quality.py --selftest
 # 最后一行：[selftest] PASS 13 checks, exit 0
 
 python check_sop_data_quality.py --selftest-rules
-# 6 组固定样本跑 Q01–Q06；bad 组 Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2
+# 6 组固定样本跑 Q01–Q10；bad 组 Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 Q07=3 Q08=2 Q09=1 Q10=2
 # 最后一行：[selftest-rules] PASS 6 datasets, exit 0
 
 python -m pytest -q -m "not db"
 # 31 passed, 43 deselected
 ```
 
-`--selftest` 用内置假查询结果驱动与真实运行相同的统计/样例/级别/对账/报告/退出码代码；`--selftest-rules` 再用标准库 sqlite3 建内存库（org/site/staff_account/sop_template_version/sop_instance/sop_step_run 最小表结构），灌入 clean、bad 全类型、null 密集、软删、取消态、越界日期 6 组固定样本，直接复用产品代码的 `execute()` / `execute_rule()` 跑 Q01–Q06 并断言逐条命中、样例与报表字段。两者都不打开 socket，也不读 `SOP_DB_DSN`；数据库相关用例都标了 `db` 标记，离线时用 `-m "not db"` 跳过。
+`--selftest` 用内置假查询结果驱动与真实运行相同的统计/样例/级别/对账/报告/退出码代码；`--selftest-rules` 再用标准库 sqlite3 建内存库（org/site/staff_account/sop_template_version/sop_instance/sop_step_run 最小表结构），灌入 clean、bad 全类型、null 密集、软删、取消态、越界日期 6 组固定样本，直接复用产品代码的 `execute()` / `execute_rule()` 跑 Q01–Q10 并断言逐条命中、样例与报表字段。两者都不打开 socket，也不读 `SOP_DB_DSN`；数据库相关用例都标了 `db` 标记，离线时用 `-m "not db"` 跳过。
 
 ## 连接串
 
@@ -112,7 +112,7 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 | `--strict` | 关 | warning 也按失败处理（退出码 1） |
 | `--quiet` | 关 | 不打印逐条结果，只打印汇总 |
 | `--selftest` | 关 | 离线自测：不连数据库、不读连接串，跑通统计/样例/级别/对账/报告/退出码全链路 |
-| `--selftest-rules` | 关 | 离线规则自证：sqlite 内存库 + 6 组样本，复用规则执行函数跑 Q01–Q06 |
+| `--selftest-rules` | 关 | 离线规则自证：sqlite 内存库 + 6 组样本，复用规则执行函数跑 Q01–Q10 |
 | `--password-file` | 空 | 从文件首行读取口令；拒绝命令行口令 |
 
 ## 退出码
@@ -239,7 +239,7 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `ac-states.log` | 三项验收标准的状态与对应证据路径 |
 | `check-runs.log` | 三次运行的完整控制台输出 |
 | `selftest.txt` | `--selftest` 离线自测的 PASS 行与退出码 |
-| `selftest-rules.txt` | `--selftest-rules` 六组样本的 Q01–Q06 命中矩阵与退出码 |
+| `selftest-rules.txt` | `--selftest-rules` 六组样本的 10 规则命中矩阵与退出码 |
 | `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
 | `pytest-offline.txt` / `pytest-summary.txt` | 离线 31 条与全部 74 条用例的计数与退出码 |
 

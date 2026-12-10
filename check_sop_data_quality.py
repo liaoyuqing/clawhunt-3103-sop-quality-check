@@ -393,30 +393,33 @@ def run_all_rules(conn, rules, sample_limit):
     errors = []
     conn.autocommit = False
     try:
-        with conn.transaction():
-            for rule in rules:
-                entry = {
-                    "id": rule["id"],
-                    "name": rule["name"],
-                    "level": rule["level"],
-                    "target": rule["target"],
-                    "fix": rule["fix"],
-                    "sql_file": rule["sql_file"],
-                    "hits": 0,
-                    "samples": [],
-                    "samples_truncated": False,
-                    "error": None,
-                }
-                try:
-                    with conn.transaction():
-                        total, samples = execute_rule(conn, rule, sample_limit)
-                    entry["hits"] = total
-                    entry["samples"] = samples
-                    entry["samples_truncated"] = total > len(samples)
-                except Exception as exc:
-                    entry["error"] = type(exc).__name__ + ": " + str(exc)
-                    errors.append({"rule": rule["id"], "error": entry["error"]})
+        for rule in rules:
+            entry = {
+                "id": rule["id"],
+                "name": rule["name"],
+                "level": rule["level"],
+                "target": rule["target"],
+                "fix": rule["fix"],
+                "sql_file": rule["sql_file"],
+                "hits": 0,
+                "samples": [],
+                "samples_truncated": False,
+                "error": None,
+            }
+            try:
+                total, samples = execute_rule(conn, rule, sample_limit)
+                entry["hits"] = total
+                entry["samples"] = samples
+                entry["samples_truncated"] = total > len(samples)
                 results.append(entry)
+            except Exception as exc:
+                entry["error"] = type(exc).__name__ + ": " + str(exc)
+                errors.append({"rule": rule["id"], "error": entry["error"]})
+                results.append(entry)
+                conn.rollback()          # 单条 SQL 错误：回滚整批只读事务
+                break
+        else:
+            conn.commit()                # 全部规则成功：一次提交，事务内没有 savepoint
     finally:
         conn.autocommit = True
     return results, errors
@@ -727,6 +730,12 @@ class _SelftestCursor:
     def close(self):
         return None
 
+    def commit(self):
+        return None
+
+    def rollback(self):
+        return None
+
 
 class _SelftestConnection:
     """离线假连接：实现 checker 用到的 autocommit/cursor/transaction 接口。"""
@@ -744,6 +753,12 @@ class _SelftestConnection:
         yield self
 
     def close(self):
+        return None
+
+    def commit(self):
+        return None
+
+    def rollback(self):
         return None
 
 
@@ -767,18 +782,19 @@ SQLITE_STEP_COLUMNS = (
 )
 
 
-def _si(iid, status, created, finished=None, deleted=None):
+def _si(iid, status, created, finished=None, deleted=None, site="site-1", version=1):
     """sqlite 样本：一条 sop_instance。"""
-    return (iid, "org-1", "site-1", "member-onboarding", 1, status, None, finished, created, None, None, deleted)
+    return (iid, "org-1", site, "member-onboarding", version, status, None, finished, created, None, None, deleted)
 
 
-def _ss(sid, iid, key, status, started=None, finished=None, due=None, code=None, text=None, deleted=None):
+def _ss(sid, iid, key, status, started=None, finished=None, due=None, code=None, text=None, deleted=None, assignee=None):
     """sqlite 样本：一条 sop_step_run。"""
-    return (sid, iid, "org-1", "site-1", key, status, None, started, finished, due, code, text, "2026-01-01 00:00:00", None, deleted)
+    return (sid, iid, "org-1", "site-1", key, status, assignee, started, finished, due, code, text, "2026-01-01 00:00:00", None, deleted)
 
 
-def _expect(q01=0, q02=0, q03=0, q04=0, q05=0, q06=0):
-    return {"Q01": q01, "Q02": q02, "Q03": q03, "Q04": q04, "Q05": q05, "Q06": q06}
+def _expect(q01=0, q02=0, q03=0, q04=0, q05=0, q06=0, q07=0, q08=0, q09=0, q10=0):
+    return {"Q01": q01, "Q02": q02, "Q03": q03, "Q04": q04, "Q05": q05, "Q06": q06,
+            "Q07": q07, "Q08": q08, "Q09": q09, "Q10": q10}
 
 
 def sqlite_cases():
@@ -805,7 +821,10 @@ def sqlite_cases():
          _si("b-i4", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
          _si("b-i5", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
          _si("b-i6", "running", "2026-03-01 09:00:00"),
-         _si("b-i7", "running", "2026-02-01 09:00:00")],
+         _si("b-i7", "running", "2026-02-01 09:00:00"),
+         _si("b-i8", "completed", "2026-02-01 09:00:00", finished="2026-03-15 17:00:00", version=99),
+         _si("b-i9", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00", site="site-2"),
+         _si("b-i10", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00", site="site-2")],
         [_ss("b-s1", "b-i7", "q01a", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 09:00:00"),
          _ss("b-s2", "b-i7", "q01b", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 10:00:00"),
          _ss("b-s3", "b-i7", "q01c", "completed", started="2026-02-02 12:00:00", finished="2026-02-02 11:00:00"),
@@ -817,8 +836,13 @@ def sqlite_cases():
          _ss("b-s9", "b-i4", "dup", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00"),
          _ss("b-s10", "b-i5", "q05", "pending"),
          _ss("b-s11", "b-i6", "q06a", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-20 09:00:00"),
-         _ss("b-s12", "b-i6", "q06b", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-21 09:00:00")],
-        _expect(q01=3, q02=2, q03=4, q04=2, q05=1, q06=2),
+         _ss("b-s12", "b-i6", "q06b", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-21 09:00:00"),
+         _ss("b-s13", "b-i8", "q07a", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00", assignee="staff-2"),
+         _ss("b-s14", "b-i8", "q07b", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 11:00:00", assignee="staff-2"),
+         _ss("b-s15", "b-i8", "q07c", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 12:00:00", assignee="staff-2"),
+         _ss("b-s16", "b-i8", "q08a", "completed", started="2026-01-01 09:00:00", finished="2026-03-15 09:00:00"),
+         _ss("b-s17", "b-i8", "q08b", "completed", started="2026-01-01 10:00:00", finished="2026-03-15 10:00:00")],
+        _expect(q01=3, q02=2, q03=4, q04=2, q05=1, q06=2, q07=3, q08=2, q09=1, q10=2),
     )
     nulls = (
         "null",
@@ -866,6 +890,21 @@ def sqlite_cases():
     return [clean, bad, nulls, soft, cancelled, boundary]
 
 
+SQLITE_SEED = {
+    "org": [("org-1", "虚构示例组织一"), ("org-2", "虚构示例组织二")],
+    "site": [("site-1", "org-1", "示例站点一"), ("site-2", "org-2", "示例站点二")],
+    "staff_account": [
+        ("staff-1", "org-1", "示例员工甲", "active", None),
+        ("staff-2", "org-1", "示例员工乙", "disabled", "2026-01-01 00:00:00"),
+    ],
+    "sop_template_version": [
+        ("tv-1", "org-1", "member-onboarding", 1, "2026-01-01 00:00:00"),
+        ("tv-2", "org-1", "member-onboarding", 2, "2026-01-01 00:00:00"),
+        ("tv-3", "org-2", "member-onboarding", 1, "2026-01-01 00:00:00"),
+    ],
+}
+
+
 def _insert_sqlite(conn, table, columns, rows):
     if not rows:
         return
@@ -877,24 +916,35 @@ def _insert_sqlite(conn, table, columns, rows):
 
 
 def run_selftest_rules():
-    """离线规则自证：sqlite 内存库 + 6 组固定样本，直接复用 execute_rule 跑 Q01–Q06。"""
+    """离线规则自证：sqlite 内存库 + 6 组固定样本，直接复用 execute_rule 跑 Q01–Q10。"""
     import sqlite3
 
-    rule_ids = ("Q01", "Q02", "Q03", "Q04", "Q05", "Q06")
+    rule_ids = ("Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10")
     try:
         rules = [rule for rule in load_rules(None) if rule["id"] in rule_ids]
-        assert [rule["id"] for rule in rules] == list(rule_ids), "规则文件缺失 Q01–Q06"
+        assert [rule["id"] for rule in rules] == list(rule_ids), "规则文件缺失 Q01–Q10"
         totals = {rule_id: 0 for rule_id in rule_ids}
         checks = 0
         for name, instances, steps, expected in sqlite_cases():
             conn = sqlite3.connect(":memory:")
             try:
                 conn.executescript(SQLITE_SCHEMA)
+                _insert_sqlite(conn, "org", ("id", "name"), SQLITE_SEED["org"])
+                _insert_sqlite(conn, "site", ("id", "org_id", "name"), SQLITE_SEED["site"])
+                _insert_sqlite(conn, "staff_account", ("id", "org_id", "display_name", "status", "disabled_at"), SQLITE_SEED["staff_account"])
+                _insert_sqlite(conn, "sop_template_version", ("id", "org_id", "template_key", "version_no", "created_at"), SQLITE_SEED["sop_template_version"])
                 _insert_sqlite(conn, "sop_instance", SQLITE_INSTANCE_COLUMNS, instances)
                 _insert_sqlite(conn, "sop_step_run", SQLITE_STEP_COLUMNS, steps)
                 results = []
                 for rule in rules:
-                    hits, samples = execute_rule(conn, rule, SAMPLE_LIMIT, check_readonly=False)
+                    sql_rule = rule
+                    if rule["id"] == "Q08":
+                        # sqlite 没有 interval 类型：用 julianday 只替换这一条的时间差表达式。
+                        sql_rule = dict(rule, sql=rule["sql"].replace(
+                            "s.finished_at - s.started_at > interval '30 days'",
+                            "(julianday(s.finished_at) - julianday(s.started_at)) > 30",
+                        ))
+                    hits, samples = execute_rule(conn, sql_rule, SAMPLE_LIMIT, check_readonly=False)
                     entry = {
                         "id": rule["id"], "name": rule["name"], "level": rule["level"],
                         "target": rule["target"], "fix": rule["fix"], "sql_file": rule["sql_file"],
@@ -911,8 +961,8 @@ def run_selftest_rules():
                 assert actual == expected, name + " 期望 " + str(expected) + " 实际 " + str(actual)
                 summary = summarize(results)
                 assert summary["total_hits"] == sum(expected.values()), name + " 汇总不一致"
-                assert summary["blockers"] == sum(expected[q] for q in ("Q01", "Q02", "Q04", "Q05")), name + " blocker 不一致"
-                assert summary["warnings"] == sum(expected[q] for q in ("Q03", "Q06")), name + " warning 不一致"
+                assert summary["blockers"] == sum(expected[q] for q in ("Q01", "Q02", "Q04", "Q05", "Q07")), name + " blocker 不一致"
+                assert summary["warnings"] == sum(expected[q] for q in ("Q03", "Q06", "Q08", "Q09", "Q10")), name + " warning 不一致"
                 code = decide_exit_code(summary, [], False)
                 assert code == (EXIT_BLOCKER if summary["blockers"] else EXIT_OK), name + " 退出码不一致"
                 for rule_id, value in actual.items():
@@ -921,7 +971,8 @@ def run_selftest_rules():
                 print("[selftest-rules] " + name + " " + " ".join(q + "=" + str(actual[q]) for q in rule_ids) + " exit=" + str(code))
             finally:
                 conn.close()
-        assert totals == {"Q01": 4, "Q02": 3, "Q03": 6, "Q04": 2, "Q05": 1, "Q06": 3}, "累计命中不一致：" + str(totals)
+        assert totals == {"Q01": 4, "Q02": 3, "Q03": 6, "Q04": 2, "Q05": 1, "Q06": 3,
+                         "Q07": 3, "Q08": 2, "Q09": 1, "Q10": 2}, "累计命中不一致：" + str(totals)
         print("[selftest-rules] totals " + " ".join(q + "=" + str(totals[q]) for q in rule_ids))
         print("[selftest-rules] PASS " + str(checks) + " datasets, exit 0")
         return EXIT_OK
