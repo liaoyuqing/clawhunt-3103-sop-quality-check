@@ -14,13 +14,18 @@
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
+import re
 import sys
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 BASE_DIR = Path(__file__).resolve().parent
 RULES_DIR = BASE_DIR / "rules"
@@ -44,6 +49,21 @@ class ConfigError(Exception):
     """命令行、环境变量或规则文件不合法（退出码 2）。"""
 
 
+def first_keyword(sql):
+    """返回 SQL 的第一个关键字（跳过空行与 -- 注释行）。"""
+    for line in sql.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        return stripped.split(None, 1)[0].upper()
+    return ""
+
+
+def is_read_only_sql(sql):
+    """只读判定：首词只能是 SELECT 或 WITH。"""
+    return first_keyword(sql) in ("SELECT", "WITH")
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(
         description="SOP 执行数据质量检查（只读，输出 Markdown 与 JSON 报告）"
@@ -58,6 +78,11 @@ def parse_args(argv):
     parser.add_argument("--sample-limit", type=int, default=SAMPLE_LIMIT, help="每条规则输出的样例上限，默认 20")
     parser.add_argument("--strict", action="store_true", help="warning 也按失败处理（退出码 1）")
     parser.add_argument("--quiet", action="store_true", help="不打印逐条结果")
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="离线自测：不连数据库、不读环境变量，用内置假查询结果跑通统计/样例/级别/对账/报告/退出码全链路",
+    )
     return parser.parse_args(argv)
 
 
@@ -100,9 +125,8 @@ def load_rules(selected):
             raise ConfigError("规则 " + rule_id + " 的级别非法：" + meta["level"])
         if not sql:
             raise ConfigError("规则 " + rule_id + " 没有 SQL 主体")
-        first_token = sql.split(None, 1)[0].upper()
-        if first_token not in ("SELECT", "WITH"):
-            raise ConfigError("规则 " + rule_id + " 不是只读查询，首词是 " + first_token)
+        if not is_read_only_sql(sql):
+            raise ConfigError("规则 " + rule_id + " 不是只读查询，首词是 " + first_keyword(sql))
         if rule_id in seen:
             raise ConfigError("规则编号重复：" + rule_id)
         seen.add(rule_id)
@@ -147,16 +171,61 @@ def resolve_dsn(cli_dsn):
     raise ConfigError("没有数据库连接串：请设置环境变量 SOP_DB_DSN 或传 --dsn")
 
 
-def connect_readonly(dsn, schema):
-    conn = psycopg.connect(dsn, autocommit=True, connect_timeout=15)
+def parse_dsn(raw):
+    """用 psycopg.conninfo 解析连接串（URI 或 keyword=value），不做手工切分。
+
+    口令可含 @ : / % 与空格：URI 写法用百分号编码，keyword 写法用单引号包住。
+    """
+    try:
+        params = conninfo_to_dict(raw.strip())
+    except Exception:
+        raise ConfigError("连接串无法解析：支持 postgresql:// URI 或 keyword=value 两种写法")
+    if not params:
+        raise ConfigError("连接串为空：请提供 host、port、dbname、user")
+    for key in ("host", "dbname"):
+        if not params.get(key):
+            raise ConfigError("连接串缺少 " + key + "（只显示 user/host/port/dbname，不回显口令）")
+    return params
+
+
+def describe_target(params):
+    """日志只显示 user/host/port/dbname，绝不回显口令。"""
+    return (
+        "user=" + str(params.get("user", ""))
+        + " host=" + str(params.get("host", ""))
+        + " port=" + str(params.get("port", "5432"))
+        + " dbname=" + str(params.get("dbname", ""))
+    )
+
+
+def redact(text, params=None):
+    """把口令从错误信息里抹掉，避免 psycopg 报错回显连接串。"""
+    text = str(text)
+    password = (params or {}).get("password")
+    if password:
+        text = text.replace(password, "***")
+    return re.sub(r"(?i)(password\s*=\s*)('[^']*'|\S+)", r"\1***", text)
+
+
+def assert_readonly(cur):
+    """每个查询前的只读断言：SHOW transaction_read_only 必须为 on。"""
+    cur.execute("SHOW transaction_read_only")
+    flag = str(cur.fetchone()[0]).strip().lower()
+    if flag not in ("on", "true", "1"):
+        raise ConfigError("只读事务未生效（transaction_read_only=" + flag + "），拒绝继续查询")
+
+
+def connect_readonly(params, schema):
+    connect_kwargs = dict(params)
+    connect_kwargs.setdefault("connect_timeout", "15")
+    conn = psycopg.connect(autocommit=True, **connect_kwargs)
     with conn.cursor() as cur:
         cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         cur.execute("SET statement_timeout = 60000")
         if schema:
             cur.execute("SET search_path TO " + quote_ident(schema))
-        cur.execute("SHOW transaction_read_only")
-        flag = cur.fetchone()[0]
-    return conn, flag
+        assert_readonly(cur)
+    return conn
 
 
 def server_version(conn):
@@ -170,9 +239,10 @@ def table_counts(conn):
     for table in TARGET_TABLES:
         try:
             with conn.cursor() as cur:
+                assert_readonly(cur)
                 cur.execute("SELECT count(*) FROM " + table)
                 counts[table] = cur.fetchone()[0]
-        except Exception:
+        except psycopg.Error:
             counts[table] = None
     return counts
 
@@ -184,8 +254,10 @@ def execute_rule(conn, rule, sample_limit):
         "ORDER BY record_id LIMIT " + str(int(sample_limit))
     )
     with conn.cursor() as cur:
+        assert_readonly(cur)
         cur.execute(counted)
         total = cur.fetchone()[0]
+        assert_readonly(cur)
         cur.execute(sampled)
         samples = [row[0] for row in cur.fetchall()]
     return total, samples
@@ -451,26 +523,252 @@ def print_console(report, written, quiet):
     print("[exit] " + str(summary["exit_code"]))
 
 
+SELFTEST_RULES = (
+    {
+        "id": "Q01",
+        "name": "自测：命中 25 条（触发样例截断）",
+        "level": "blocker",
+        "target": "sop_step_run",
+        "fix": "自测假数据，无实际修复动作",
+        "sql": "/* rule:Q01 */ SELECT 'r' AS record_id",
+        "sql_file": "rules/selftest",
+    },
+    {
+        "id": "Q02",
+        "name": "自测：命中 3 条（warning）",
+        "level": "warning",
+        "target": "sop_instance",
+        "fix": "自测假数据，无实际修复动作",
+        "sql": "/* rule:Q02 */ SELECT 'r' AS record_id",
+        "sql_file": "rules/selftest",
+    },
+    {
+        "id": "Q03",
+        "name": "自测：零命中",
+        "level": "blocker",
+        "target": "sop_step_run",
+        "fix": "自测假数据，无实际修复动作",
+        "sql": "/* rule:Q03 */ SELECT 'r' AS record_id",
+        "sql_file": "rules/selftest",
+    },
+)
+SELFTEST_COUNTS = {"Q01": 25, "Q02": 3, "Q03": 0}
+
+
+class _SelftestCursor:
+    """离线假游标：按 SQL 里的 rule 标记返回预设命中数/样例 ID。"""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.rows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def execute(self, sql, params=None):
+        text = str(sql)
+        upper = text.strip().upper()
+        if upper.startswith("SHOW TRANSACTION_READ_ONLY"):
+            self.rows = [(self.conn.readonly_flag,)]
+        elif upper.startswith("SHOW SERVER_VERSION"):
+            self.rows = [("selftest-stub",)]
+        elif upper.startswith("SET "):
+            self.rows = []
+        elif "COUNT(*)" in upper:
+            match = re.search(r"/\* rule:(Q\d+) \*/", text)
+            if match:
+                self.rows = [(self.conn.counts.get(match.group(1), 0),)]
+            else:
+                self.rows = [(0,)]
+        else:
+            match = re.search(r"/\* rule:(Q\d+) \*/", text)
+            if not match:
+                raise AssertionError("自测游标收到未预期的 SQL：" + text[:80])
+            limit = int(re.search(r"LIMIT (\d+)", text).group(1))
+            total = self.conn.counts.get(match.group(1), 0)
+            shown = min(total, limit)
+            ids = ["id-" + match.group(1) + "-" + str(index).zfill(2) for index in range(1, shown + 1)]
+            self.rows = [(value,) for value in ids]
+
+    def fetchone(self):
+        return self.rows[0]
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _SelftestConnection:
+    """离线假连接：实现 checker 用到的 autocommit/cursor/transaction 接口。"""
+
+    def __init__(self, readonly_flag="on"):
+        self.autocommit = True
+        self.readonly_flag = readonly_flag
+        self.counts = dict(SELFTEST_COUNTS)
+
+    def cursor(self):
+        return _SelftestCursor(self)
+
+    @contextlib.contextmanager
+    def transaction(self):
+        yield self
+
+    def close(self):
+        return None
+
+
+def run_selftest():
+    """离线全链路自测：不需要 DSN、不读环境变量、不建立任何数据库连接。"""
+    passed = []
+
+    def ok(name, detail=""):
+        passed.append(name)
+        print("[selftest] PASS " + name + ((" " + detail) if detail else ""))
+
+    try:
+        uri = "postgresql://" + "sop_ro:" + "p%40ss%3A%2F%25%20word" + "@db.example.internal:5432/member_space"
+        params = parse_dsn(uri)
+        assert params["password"] == "p@ss:/% word"
+        assert "p@ss" not in describe_target(params)
+        ok("dsn-uri", describe_target(params))
+
+        keyword = "host=db.example.internal port=5432 user=sop_ro dbname=member_space password='p@ss:/% word'"
+        kw_params = parse_dsn(keyword)
+        assert kw_params["password"] == "p@ss:/% word"
+        assert "***" in redact("password='p@ss:/% word'", kw_params)
+        ok("dsn-keyword+redact")
+
+        for sql in ("SELECT 1", "  -- note\n WITH x AS (SELECT 1) SELECT * FROM x"):
+            assert is_read_only_sql(sql), sql
+        ok("readonly-scan")
+
+        conn = _SelftestConnection()
+        counts = table_counts(conn)
+        assert len(counts) == len(TARGET_TABLES) and all(value == 0 for value in counts.values())
+        results, errors = run_all_rules(conn, SELFTEST_RULES, SAMPLE_LIMIT)
+        assert errors == [] and len(results) == 3
+        assert results[0]["hits"] == 25
+        assert len(results[0]["samples"]) == SAMPLE_LIMIT
+        assert results[0]["samples_truncated"] is True
+        assert results[1]["hits"] == 3 and len(results[1]["samples"]) == 3
+        assert results[1]["samples_truncated"] is False
+        ok("hits+truncation", "Q01 25->20 samples")
+
+        summary = summarize(results)
+        assert summary["blockers"] == 25 and summary["warnings"] == 3
+        assert summary["total_hits"] == 28 and summary["hit_rules"] == 2
+        ok("severity", "blockers=25 warnings=3")
+
+        off = _SelftestConnection(readonly_flag="off")
+        try:
+            with off.cursor() as cur:
+                assert_readonly(cur)
+            raise AssertionError("readonly_flag=off 时应拒绝查询")
+        except ConfigError:
+            ok("readonly-assert", "off -> ConfigError")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = Path(tmp) / "expected.json"
+            expected.write_text(json.dumps({"rules": {"Q01": 25, "Q02": 3}}), encoding="utf-8")
+            reconciliation = reconcile(str(expected), results)
+            assert reconciliation["matched"] is True and len(reconciliation["rows"]) == 2
+            mismatched = Path(tmp) / "mismatched.json"
+            mismatched.write_text(json.dumps({"Q01": 24}), encoding="utf-8")
+            assert reconcile(str(mismatched), results)["mismatches"] == ["Q01"]
+            ok("reconcile", "match + mismatch")
+
+            args = SimpleNamespace(
+                label="selftest",
+                schema=None,
+                expect=str(expected),
+                out_dir=tmp,
+                format="both",
+                sample_limit=SAMPLE_LIMIT,
+                strict=False,
+                quiet=True,
+            )
+            summary_with_code = dict(summary)
+            exit_code = decide_exit_code(summary_with_code, errors, args.strict)
+            assert exit_code == EXIT_BLOCKER
+            report = build_report(
+                args,
+                "selftest（内置假数据）",
+                "selftest-stub",
+                "on",
+                {table: 0 for table in TARGET_TABLES},
+                {table: 0 for table in TARGET_TABLES},
+                results,
+                errors,
+                summary_with_code,
+                exit_code,
+            )
+            markdown = render_markdown(report)
+            assert "| 命中合计 | 28（blocker 25 / warning 3） |" in markdown
+            assert "| 退出码 | 1 |" in markdown
+            assert "Q01" in markdown and "Q10" not in markdown
+            written = write_reports(args, report)
+            assert len(written) == 2
+            data = json.loads((Path(tmp) / "report-selftest.json").read_text(encoding="utf-8"))
+            for key in ("report_version", "label", "generated_at", "database", "readonly", "summary", "rules", "reconciliation"):
+                assert key in data, key
+            assert data["summary"]["total_hits"] == 28 and data["summary"]["exit_code"] == 1
+            assert data["reconciliation"]["matched"] is True
+            assert all(
+                field in data["rules"][0]
+                for field in ("id", "name", "level", "target", "fix", "hits", "samples", "samples_truncated", "error")
+            )
+            ok("report-render", "markdown+json fields")
+
+        assert decide_exit_code({"blockers": 0, "warnings": 2, "total_hits": 2}, [], False) == EXIT_OK
+        assert decide_exit_code({"blockers": 0, "warnings": 2, "total_hits": 2}, [], True) == EXIT_BLOCKER
+        assert decide_exit_code({"blockers": 5, "warnings": 0, "total_hits": 5}, [{"rule": "Q01", "error": "boom"}], False) == EXIT_CONFIG
+        ok("exit-mapping", "0/1/2")
+    except AssertionError as exc:
+        print("[selftest] FAIL " + (str(exc) or "assertion failed"), file=sys.stderr)
+        return 1
+    print("[selftest] PASS " + str(len(passed)) + " checks, exit 0")
+    return EXIT_OK
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.selftest:
+        return run_selftest()
     try:
         rules = load_rules(args.rules)
         dsn, dsn_source = resolve_dsn(args.dsn)
+        params = parse_dsn(dsn)
         if args.schema:
             quote_ident(args.schema)
     except ConfigError as exc:
         print("[config] " + str(exc), file=sys.stderr)
         return EXIT_CONFIG
     try:
-        conn, txn_flag = connect_readonly(dsn, args.schema)
-    except Exception as exc:
-        print("[connect] 数据库连接失败：" + type(exc).__name__ + ": " + str(exc), file=sys.stderr)
+        conn = connect_readonly(params, args.schema)
+    except ConfigError as exc:
+        print("[config] " + str(exc), file=sys.stderr)
         return EXIT_CONFIG
+    except Exception as exc:
+        print(
+            "[connect] 数据库连接失败：" + type(exc).__name__ + ": " + redact(exc, params),
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    print("[db] " + describe_target(params))
     try:
         version = server_version(conn)
         before = table_counts(conn)
         results, errors = run_all_rules(conn, rules, args.sample_limit)
         after = table_counts(conn)
+        with conn.cursor() as cur:
+            assert_readonly(cur)
+            cur.execute("SHOW transaction_read_only")
+            txn_flag = cur.fetchone()[0]
+    except ConfigError as exc:
+        print("[config] " + str(exc), file=sys.stderr)
+        return EXIT_CONFIG
     finally:
         conn.close()
     summary = summarize(results)

@@ -1,9 +1,10 @@
 """AC1：埋错数据集上 10 条规则全部命中，且命中数与埋入数逐一相等。"""
 
+import pytest
+
 import json
 
 from fixtures.datasets import base_instances, expected_counts, insert_step, mk_step, ts, uid
-
 
 def test_all_ten_rules_hit_exactly_the_buried_counts(run_case):
     proc, report = run_case("bad", dataset="bad", extra=["--expect", "fixtures/expected/bad.json"])
@@ -22,7 +23,6 @@ def test_all_ten_rules_hit_exactly_the_buried_counts(run_case):
     assert report["reconciliation"]["mismatches"] == []
     assert proc.returncode == 1
 
-
 def test_level_totals_match_the_rule_levels(run_case):
     proc, report = run_case("levels", dataset="bad")
     levels = {rule["id"]: rule["level"] for rule in report["rules"]}
@@ -35,7 +35,6 @@ def test_level_totals_match_the_rule_levels(run_case):
     assert blocker_hits == report["summary"]["blockers"] == 11
     assert warning_hits == report["summary"]["warnings"] == 11
     assert blocker_hits + warning_hits == report["summary"]["total_hits"]
-
 
 def test_samples_are_the_buried_records(run_case):
     proc, report = run_case("samples", dataset="bad")
@@ -52,7 +51,6 @@ def test_samples_are_the_buried_records(run_case):
     assert samples["Q09"] == {uid("q09-i1")}
     assert samples["Q10"] == {uid("q10-i1"), uid("q10-i2")}
 
-
 def test_excluded_rows_stay_out_of_the_samples(run_case):
     proc, report = run_case("samples-excluded", dataset="bad")
     samples = {rule["id"]: set(rule["samples"]) for rule in report["rules"]}
@@ -62,7 +60,6 @@ def test_excluded_rows_stay_out_of_the_samples(run_case):
     assert uid("q02-i3") not in samples["Q02"]
     assert uid("base-s1") not in samples["Q01"]
 
-
 def test_clean_dataset_has_zero_hits(run_case):
     proc, report = run_case("clean", dataset="clean", extra=["--expect", "fixtures/expected/clean.json"])
     assert [rule["hits"] for rule in report["rules"]] == [0] * 10
@@ -70,7 +67,6 @@ def test_clean_dataset_has_zero_hits(run_case):
     assert report["summary"]["hit_rules"] == 0
     assert report["reconciliation"]["matched"] is True
     assert proc.returncode == 0
-
 
 def test_warning_only_dataset_hits_only_q03(run_case):
     proc, report = run_case("warnings", dataset="warnings", extra=["--expect", "fixtures/expected/warnings.json"])
@@ -80,7 +76,6 @@ def test_warning_only_dataset_hits_only_q03(run_case):
     assert report["summary"]["warnings"] == 2
     assert report["reconciliation"]["matched"] is True
     assert proc.returncode == 0
-
 
 def test_samples_are_capped_at_20(run_case, dsn, schema):
     run_case("cap-load", dataset="clean")
@@ -107,12 +102,10 @@ def test_samples_are_capped_at_20(run_case, dsn, schema):
     assert len(set(rule["samples"])) == 20
     assert proc.returncode == 1
 
-
 def test_samples_not_truncated_below_the_cap(run_case):
     proc, report = run_case("bad-cap", dataset="bad")
     assert all(rule["samples_truncated"] is False for rule in report["rules"])
     assert all(len(rule["samples"]) == rule["hits"] for rule in report["rules"])
-
 
 def test_reconciliation_reports_the_mismatching_rule(run_case, tmp_path):
     expect = tmp_path / "expect-wrong.json"
@@ -124,7 +117,6 @@ def test_reconciliation_reports_the_mismatching_rule(run_case, tmp_path):
     assert rows["Q05"] == {"id": "Q05", "expected": 5, "actual": 1, "matched": False}
     assert proc.returncode == 1
 
-
 def test_markdown_matches_json(run_case, tmp_path):
     proc, report = run_case("md", dataset="bad")
     markdown = (tmp_path / "report-md.md").read_text(encoding="utf-8")
@@ -132,7 +124,6 @@ def test_markdown_matches_json(run_case, tmp_path):
         assert "| " + rule["id"] + " |" in markdown
         assert str(rule["hits"]) in markdown
     assert "| 命中合计 | 22（blocker 11 / warning 11） |" in markdown
-
 
 def test_json_report_schema(run_case):
     proc, report = run_case("fields", dataset="bad")
@@ -146,3 +137,5 @@ def test_json_report_schema(run_case):
         assert rule["error"] is None
         assert rule["name"].strip()
         assert rule["target"] in ("sop_instance", "sop_step_run")
+
+pytestmark = pytest.mark.db

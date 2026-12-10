@@ -1,0 +1,12 @@
+$ python check_sop_data_quality.py --selftest
+[selftest] PASS dsn-uri user=sop_ro host=db.example.internal port=5432 dbname=member_space
+[selftest] PASS dsn-keyword+redact
+[selftest] PASS readonly-scan
+[selftest] PASS hits+truncation Q01 25->20 samples
+[selftest] PASS severity blockers=25 warnings=3
+[selftest] PASS readonly-assert off -> ConfigError
+[selftest] PASS reconcile match + mismatch
+[selftest] PASS report-render markdown+json fields
+[selftest] PASS exit-mapping 0/1/2
+[selftest] PASS 9 checks, exit 0
+SELFTEST_EXIT=0

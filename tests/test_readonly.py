@@ -15,7 +15,6 @@ from fixtures.datasets import base_ids, base_instances, insert_instance, mk_inst
 ROOT = Path(__file__).resolve().parents[1]
 WRITE_KEYWORDS = ("INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "ALTER", "CREATE", "DROP", "GRANT", "COPY", "VACUUM")
 
-
 def _stats(dsn, schema):
     last = None
     for _ in range(3):
@@ -34,7 +33,6 @@ def _stats(dsn, schema):
             time.sleep(1)
     raise last
 
-
 def test_row_counts_are_identical_before_and_after(run_case, counts):
     run_case("ro-load", dataset="bad")
     before = counts(TARGET_TABLES)
@@ -49,7 +47,6 @@ def test_row_counts_are_identical_before_and_after(run_case, counts):
     assert report["readonly"]["unchanged"] is True
     assert proc.returncode == 1
 
-
 def test_report_covers_every_target_table(run_case):
     proc, report = run_case("ro-tables", dataset="clean")
     assert set(report["readonly"]["tables"]) == set(TARGET_TABLES)
@@ -57,20 +54,18 @@ def test_report_covers_every_target_table(run_case):
         "org", "site", "staff_account", "sop_template_version", "sop_instance", "sop_step_run",
     }
 
-
 def test_session_transaction_is_read_only(run_case):
     proc, report = run_case("ro-flag", dataset="clean")
     assert report["readonly"]["transaction_read_only"] == "on"
-
 
 def test_psql_style_read_only_session_rejects_a_write(run_case, dsn, schema):
     run_case("ro-write-load", dataset="clean")
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         conn.execute("SET search_path TO " + quote_ident(schema))
-        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
-            conn.execute("UPDATE sop_instance SET status = %s", ("completed",))
-
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction) as info:
+            conn.execute("INSERT INTO sop_instance DEFAULT VALUES")
+        assert info.value.sqlstate in ("25006", "42501"), info.value.sqlstate
 
 def test_pg_stat_write_counters_do_not_move(run_case, dsn, schema):
     run_case("stat-load", dataset="bad")
@@ -80,7 +75,6 @@ def test_pg_stat_write_counters_do_not_move(run_case, dsn, schema):
     time.sleep(0.5)
     after = _stats(dsn, schema)
     assert before == after, before
-
 
 def test_source_files_contain_no_write_statement():
     files = [ROOT / "check_sop_data_quality.py"] + sorted((ROOT / "rules").glob("*.sql"))
@@ -94,14 +88,12 @@ def test_source_files_contain_no_write_statement():
                     offenders.append(path.name + ":" + str(number) + " " + keyword)
     assert offenders == []
 
-
 def test_rules_only_start_with_select_or_with():
     for path in sorted((ROOT / "rules").glob("*.sql")):
         body = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.strip().startswith("--")]
         sql = "\n".join(body).strip()
         assert sql.split(None, 1)[0].upper() in ("SELECT", "WITH"), path.name
         assert sql.count(";") <= 1, path.name
-
 
 def test_script_can_run_twice_without_side_effects(run_case):
     keys = []
@@ -123,3 +115,5 @@ def test_script_can_run_twice_without_side_effects(run_case):
     assert first[0].returncode == second[0].returncode == 0
     assert first[1]["summary"]["total_hits"] == second[1]["summary"]["total_hits"] == 0
     assert len(set(keys)) == 2
+
+pytestmark = pytest.mark.db

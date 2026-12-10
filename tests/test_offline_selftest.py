@@ -1,0 +1,180 @@
+"""离线自测：不读 SOP_DB_DSN、不连数据库，只验证纯逻辑与 --selftest 全链路。"""
+
+import json
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import check_sop_data_quality as checker  # noqa: E402
+
+
+def _selftest_args(**overrides):
+    base = dict(
+        label="selftest",
+        schema=None,
+        expect=None,
+        out_dir="out",
+        format="both",
+        sample_limit=checker.SAMPLE_LIMIT,
+        strict=False,
+        quiet=True,
+    )
+    base.update(overrides)
+    return types.SimpleNamespace(**base)
+
+
+def _run_cli(extra, env=None, tmp_path=None):
+    cmd = [sys.executable, str(ROOT / "check_sop_data_quality.py")] + list(extra)
+    if tmp_path is None:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, cwd=str(ROOT))
+    out_path = Path(tmp_path) / "stdout.log"
+    err_path = Path(tmp_path) / "stderr.log"
+    with open(out_path, "w", encoding="utf-8", errors="replace") as out_f, \
+            open(err_path, "w", encoding="utf-8", errors="replace") as err_f:
+        proc = subprocess.run(cmd, stdout=out_f, stderr=err_f, env=env, cwd=str(ROOT))
+    proc.stdout = out_path.read_text(encoding="utf-8", errors="replace")
+    proc.stderr = err_path.read_text(encoding="utf-8", errors="replace")
+    return proc
+
+
+def test_parse_uri_password_with_special_characters():
+    params = checker.parse_dsn(
+        "postgresql://" + "sop_ro:" + "p%40ss%3A%2F%25%20word" + "@db.example.internal:5432/member_space"
+    )
+    assert params["user"] == "sop_ro"
+    assert params["password"] == "p@ss:/% word"
+    assert params["host"] == "db.example.internal"
+    assert params["port"] == "5432"
+    assert params["dbname"] == "member_space"
+
+
+def test_parse_keyword_password_with_special_characters():
+    params = checker.parse_dsn(
+        "host=db.example.internal port=5432 user=sop_ro dbname=member_space password='p@ss:/% word'"
+    )
+    assert params["password"] == "p@ss:/% word"
+    assert params["dbname"] == "member_space"
+
+
+def test_invalid_dsn_raises_config_error_without_echoing_input():
+    with pytest.raises(checker.ConfigError) as info:
+        checker.parse_dsn("postgresql://sop_ro@db.example.invalid:5432")
+    assert "db.example.invalid" not in str(info.value)
+    assert "password" not in str(info.value).lower()
+
+
+def test_logs_and_errors_redact_password():
+    params = checker.parse_dsn(
+        "host=db.example.internal port=5432 user=sop_ro dbname=member_space password='p@ss:/% word'"
+    )
+    assert "p@ss" not in checker.describe_target(params)
+    message = checker.redact("connection failed: password='p@ss:/% word' host=db.example.internal", params)
+    assert "p@ss" not in message
+    assert "***" in message
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1",
+        "  -- 说明\n SELECT count(*) FROM sop_instance",
+        "WITH x AS (SELECT 1 AS id) SELECT * FROM x",
+        "  -- c\nWITH x AS (SELECT 1) SELECT * FROM x",
+    ],
+)
+def test_readonly_scan_accepts_select_and_with(sql):
+    assert checker.is_read_only_sql(sql) is True
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO sop_instance (id) VALUES ('x')",
+        "UPDATE sop_instance SET status = 'completed'",
+        "DELETE FROM sop_instance",
+        "TRUNCATE sop_instance",
+        "DROP TABLE sop_instance",
+        "CREATE TABLE x (id int)",
+        "GRANT SELECT ON sop_instance TO sop_ro",
+    ],
+)
+def test_readonly_scan_rejects_writes(sql):
+    assert checker.is_read_only_sql(sql) is False
+
+
+def test_selftest_counts_samples_and_severity():
+    results, errors = checker.run_all_rules(checker._SelftestConnection(), checker.SELFTEST_RULES, 20)
+    assert errors == []
+    assert len(results) == 3
+    assert results[0]["hits"] == 25
+    assert len(results[0]["samples"]) == 20
+    assert results[0]["samples_truncated"] is True
+    assert results[1]["hits"] == 3 and len(results[1]["samples"]) == 3
+    summary = checker.summarize(results)
+    assert summary == {"rules": 3, "hit_rules": 2, "total_hits": 28, "blockers": 25, "warnings": 3}
+
+
+def test_readonly_assertion_rejects_non_readonly_session():
+    conn = checker._SelftestConnection(readonly_flag="off")
+    with pytest.raises(checker.ConfigError):
+        with conn.cursor() as cur:
+            checker.assert_readonly(cur)
+
+
+def test_report_fields_and_exit_code_are_complete():
+    results, errors = checker.run_all_rules(checker._SelftestConnection(), checker.SELFTEST_RULES, 20)
+    summary = checker.summarize(results)
+    report = checker.build_report(
+        _selftest_args(),
+        "selftest",
+        "selftest-stub",
+        "on",
+        {table: 0 for table in checker.TARGET_TABLES},
+        {table: 0 for table in checker.TARGET_TABLES},
+        results,
+        errors,
+        summary,
+        1,
+    )
+    assert report["summary"]["total_hits"] == 28
+    assert report["readonly"]["unchanged"] is True
+    for field in ("id", "name", "level", "target", "fix", "hits", "samples", "samples_truncated", "error"):
+        assert field in report["rules"][0]
+    markdown = checker.render_markdown(report)
+    assert "| 命中合计 | 28（blocker 25 / warning 3） |" in markdown
+    assert "| 退出码 | 1 |" in markdown
+    assert "Q01" in markdown
+
+
+def test_exit_code_mapping():
+    assert checker.decide_exit_code({"blockers": 1, "warnings": 0, "total_hits": 1}, [], False) == 1
+    assert checker.decide_exit_code({"blockers": 0, "warnings": 2, "total_hits": 2}, [], False) == 0
+    assert checker.decide_exit_code({"blockers": 0, "warnings": 2, "total_hits": 2}, [], True) == 1
+    assert checker.decide_exit_code({"blockers": 0, "warnings": 0, "total_hits": 0}, [], False) == 0
+    assert checker.decide_exit_code({"blockers": 5, "warnings": 0, "total_hits": 5}, [{"rule": "Q01", "error": "x"}], False) == 2
+
+
+def test_cli_selftest_passes_without_dsn(tmp_path):
+    env = {key: value for key, value in os.environ.items() if key != "SOP_DB_DSN"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = _run_cli(["--selftest"], env=env, tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "[selftest] PASS 9 checks, exit 0" in proc.stdout
+    assert "[selftest] FAIL" not in proc.stdout + proc.stderr
+
+
+def test_cli_selftest_ignores_unreachable_dsn(tmp_path):
+    env = {key: value for key, value in os.environ.items() if key != "SOP_DB_DSN"}
+    env["SOP_DB_DSN"] = "postgresql://" + "sop_ro:" + "p%40ss" + "@db.example.invalid:5432/member_space"
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = _run_cli(["--selftest"], env=env, tmp_path=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "[selftest] PASS" in proc.stdout

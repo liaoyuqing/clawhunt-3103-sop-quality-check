@@ -1,5 +1,7 @@
 """边界：NULL 与空串、软删除、取消态不能被规则误判为命中。"""
 
+import pytest
+
 from fixtures.datasets import (
     base_ids,
     base_instances,
@@ -11,12 +13,10 @@ from fixtures.datasets import (
     uid,
 )
 
-
 def _only_rule(report):
     assert report is not None, "检查脚本没有产出 JSON 报告（多为连接失败或进程被中止）"
     assert len(report["rules"]) == 1
     return report["rules"][0]
-
 
 def test_q01_null_finished_is_not_a_reversed_step(run_case, dsn, schema):
     run_case("null-q01-load", dataset="clean")
@@ -26,7 +26,6 @@ def test_q01_null_finished_is_not_a_reversed_step(run_case, dsn, schema):
     rule = _only_rule(run_case("null-q01", extra=["--rules", "Q01"])[1])
     assert rule["hits"] == 1
     assert rule["samples"] == [uid("null-q01-b")]
-
 
 def test_q02_only_counts_completed_instances(run_case, dsn, schema):
     run_case("null-q02-load", dataset="clean")
@@ -38,7 +37,6 @@ def test_q02_only_counts_completed_instances(run_case, dsn, schema):
     rule = _only_rule(run_case("null-q02-b", extra=["--rules", "Q02"])[1])
     assert rule["hits"] == 1
     assert rule["samples"] == [uid("null-q02-done")]
-
 
 def test_q03_counts_null_and_blank_reasons_but_not_a_real_one(run_case, dsn, schema):
     run_case("null-q03-load", dataset="clean")
@@ -53,7 +51,6 @@ def test_q03_counts_null_and_blank_reasons_but_not_a_real_one(run_case, dsn, sch
     assert rule["hits"] == 3
     assert set(rule["samples"]) == {uid("null-q03-a"), uid("null-q03-b"), uid("null-q03-c")}
 
-
 def test_q04_ignores_cancelled_and_soft_deleted_rows(run_case, dsn, schema):
     run_case("null-q04-load", dataset="clean")
     inst = base_instances()[uid("base-i1")]
@@ -64,7 +61,6 @@ def test_q04_ignores_cancelled_and_soft_deleted_rows(run_case, dsn, schema):
     rule = _only_rule(run_case("null-q04", extra=["--rules", "Q04"])[1])
     assert rule["hits"] == 2
     assert set(rule["samples"]) == {uid("base-s1"), uid("null-q04-a")}
-
 
 def test_q05_ignores_soft_deleted_pending_rows(run_case, dsn, schema):
     run_case("null-q05-load", dataset="clean")
@@ -77,7 +73,6 @@ def test_q05_ignores_soft_deleted_pending_rows(run_case, dsn, schema):
     assert rule["hits"] == 1
     assert rule["samples"] == [inst["id"]]
 
-
 def test_q06_null_due_at_is_not_before_instance_creation(run_case, dsn, schema):
     run_case("null-q06-load", dataset="clean")
     inst = base_instances()[uid("base-i3")]
@@ -86,7 +81,6 @@ def test_q06_null_due_at_is_not_before_instance_creation(run_case, dsn, schema):
     rule = _only_rule(run_case("null-q06", extra=["--rules", "Q06"])[1])
     assert rule["hits"] == 1
     assert rule["samples"] == [uid("null-q06-b")]
-
 
 def test_q08_open_step_is_not_a_30_day_step(run_case, dsn, schema):
     run_case("null-q08-load", dataset="clean")
@@ -97,7 +91,6 @@ def test_q08_open_step_is_not_a_30_day_step(run_case, dsn, schema):
     assert rule["hits"] == 1
     assert rule["samples"] == [uid("null-q08-b")]
 
-
 def test_q09_null_version_is_not_a_valid_version(run_case, dsn, schema):
     run_case("null-q09-load", dataset="clean")
     ids = base_ids()
@@ -105,7 +98,6 @@ def test_q09_null_version_is_not_a_valid_version(run_case, dsn, schema):
     rule = _only_rule(run_case("null-q09", extra=["--rules", "Q09"])[1])
     assert rule["hits"] == 1
     assert rule["samples"] == [uid("null-q09-a")]
-
 
 def test_q10_null_site_is_flagged_and_matching_site_is_not(run_case, dsn, schema):
     run_case("null-q10-load", dataset="clean")
@@ -118,3 +110,5 @@ def test_q10_null_site_is_flagged_and_matching_site_is_not(run_case, dsn, schema
     rule = _only_rule(run_case("null-q10", extra=["--rules", "Q10"])[1])
     assert rule["hits"] == 1
     assert rule["samples"] == [uid("null-q10-a")]
+
+pytestmark = pytest.mark.db
