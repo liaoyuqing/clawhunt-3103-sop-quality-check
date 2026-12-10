@@ -49,6 +49,7 @@ def run_case(dsn, schema, tmp_path):
         if schema_arg:
             cmd += ["--schema", schema]
         env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
         env.pop("SOP_DB_DSN", None)
         if dsn_mode == "env":
             env["SOP_DB_DSN"] = dsn if dsn_override is None else dsn_override

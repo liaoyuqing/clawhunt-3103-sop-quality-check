@@ -32,6 +32,9 @@ def _selftest_args(**overrides):
 
 
 def _run_cli(extra, env=None, tmp_path=None):
+    # 与 conftest 的 _run 保持一致：Windows 文件重定向默认 cp936，显式固定 UTF-8。
+    env = dict(os.environ) if env is None else dict(env)
+    env["PYTHONIOENCODING"] = "utf-8"
     cmd = [sys.executable, str(ROOT / "check_sop_data_quality.py")] + list(extra)
     if tmp_path is None:
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, cwd=str(ROOT))
@@ -245,6 +248,8 @@ def test_readonly_role_without_create_is_ok():
 
 
 def test_cli_dsn_with_password_exits_2(tmp_path):
+    # 回归：Windows 把子进程 stdout/stderr 重定向到文件时，Python 默认用系统 locale（cp936）写字节；
+    # 入口固定 UTF-8、测试端也设 PYTHONIOENCODING，避免中文断言读到乱码。
     env = {key: value for key, value in os.environ.items() if key != "SOP_DB_DSN"}
     env["PYTHONIOENCODING"] = "utf-8"
     raw = "postgresql://" + "sop_ro:" + "p%40ss" + "@db.example.invalid:5432/member_space"

@@ -1082,6 +1082,13 @@ def run_selftest():
 
 
 def main(argv=None):
+    # Windows 下 stdout/stderr 重定向到文件时，Python 默认按系统 locale（常见 cp936）编码；
+    # 统一固定为 UTF-8，避免测试端按 UTF-8 读回时中文乱码。
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     args = parse_args(argv)
     if args.selftest_rules:
         return run_selftest_rules()
