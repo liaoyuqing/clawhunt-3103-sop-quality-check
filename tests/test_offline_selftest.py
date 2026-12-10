@@ -256,3 +256,32 @@ def test_cli_dsn_with_password_exits_2(tmp_path):
     proc = _run_cli(["--dsn", raw], env=env, tmp_path=tmp_path)
     assert proc.returncode == 2, proc.stderr
     assert "不要把口令写进命令行" in proc.stderr
+
+
+def test_sample_limit_must_be_int_in_range():
+    assert checker.checked_sample_limit(1) == 1
+    assert checker.checked_sample_limit(1000) == 1000
+    for bad in (0, 1001, -1, True, "20", "20; DROP TABLE x", 20.0):
+        with pytest.raises(checker.ConfigError):
+            checker.checked_sample_limit(bad)
+
+
+def test_rule_sql_comes_only_from_rules_dir(tmp_path, monkeypatch):
+    # 规则来自目录扫描（不是硬编码白名单）：真实仓库 rules/ 下 10 条全部被读到。
+    loaded = checker.load_rules(None)
+    assert [rule["id"] for rule in loaded] == ["Q%02d" % index for index in range(1, 11)]
+    assert all(checker.is_read_only_sql(rule["sql"]) for rule in loaded)
+    assert checker.is_read_only_sql("DELETE FROM x") is False
+
+    # 指向仓库 rules/ 之外的目录时，父目录校验必须拒绝，避免外部 SQL 混入。
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "Q98_stray.sql").write_text(
+        "-- id: Q98\n-- name: 外部规则\n-- level: warning\n-- target: sop_step_run\n-- fix: 仅测试\n"
+        "SELECT 1 AS record_id\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(checker, "RULES_DIR", outside)
+    with pytest.raises(checker.ConfigError) as info:
+        checker.load_rules(None)
+    assert "不在 rules/ 目录内" in str(info.value)

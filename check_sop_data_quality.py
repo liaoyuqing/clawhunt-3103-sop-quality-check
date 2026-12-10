@@ -46,10 +46,20 @@ EXIT_BLOCKER = 1
 EXIT_CONFIG = 2
 EXIT_PRIVILEGE = 3
 REQUIRED_META = ("id", "name", "level", "target", "fix")
+SAMPLE_LIMIT_MAX = 1000
 
 
 class ConfigError(Exception):
     """命令行、环境变量或规则文件不合法（退出码 2）。"""
+
+
+def checked_sample_limit(raw):
+    """样例上限必须是 1..1000 的整数；越界或非整数一律 ConfigError，绝不拼进 SQL。"""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ConfigError("样例上限必须是整数：" + repr(raw))
+    if not 1 <= raw <= SAMPLE_LIMIT_MAX:
+        raise ConfigError("样例上限越界（1..%d）：%d" % (SAMPLE_LIMIT_MAX, raw))
+    return raw
 
 
 def first_keyword(sql):
@@ -126,7 +136,12 @@ def load_rules(selected):
     if selected:
         wanted = [item.strip().upper() for item in selected.split(",") if item.strip()]
     seen = set()
+    # 规则 SQL 只从仓库内 rules/*.sql 目录扫描读取：不接受命令行路径，也不接受环境变量指定目录，
+    # 因此不存在外部注入面。sample_limit 是唯一的动态拼接量，已由 checked_sample_limit 限定为 1..1000 的 int。
+    rules_root = (BASE_DIR / "rules").resolve()   # 固定为仓库内 rules/，不接受外部目录
     for path in sorted(RULES_DIR.glob("*.sql")):
+        if path.resolve().parent != rules_root:
+            raise ConfigError("规则文件不在 rules/ 目录内：" + str(path))
         meta, sql = parse_rule_file(path)
         missing = [key for key in REQUIRED_META if not meta.get(key)]
         if missing:
@@ -378,10 +393,11 @@ def execute(sql, conn, params=None, check_readonly=False):
 
 def execute_rule(conn, rule, sample_limit, check_readonly=True):
     """执行单条规则：复用 execute()，先计数再取样例；sqlite 自测传 check_readonly=False。"""
+    limit = checked_sample_limit(sample_limit)   # 已保证是 1..1000 的 int，才允许拼进 SQL
     counted = "SELECT count(*) FROM (" + rule["sql"] + ") AS hit_rows"
     sampled = (
         "SELECT record_id FROM (" + rule["sql"] + ") AS hit_rows "
-        "ORDER BY record_id LIMIT " + str(int(sample_limit))
+        "ORDER BY record_id LIMIT " + str(limit)
     )
     total = execute(counted, conn, check_readonly=check_readonly)[0][0]
     samples = [row[0] for row in execute(sampled, conn, check_readonly=check_readonly)]
