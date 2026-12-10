@@ -49,7 +49,7 @@ python -m pytest -q -m "not db"
 
 连接串只从环境变量 `SOP_DB_DSN`（或 `--dsn`）读取，不写进代码、报告和日志。报告里只记「来自环境变量」或「来自命令行」。
 
-口令来源按优先级：`--password-file <文件>`（首行，去尾部空白）→ `SOP_DB_DSN` 里的完整连接串（含口令）→ `~/.pgpass`。**不读取 `PGPASSWORD`**；检测到 `--dsn` 或命令行参数里出现 `password=` 时直接退出码 2，避免口令进 shell 历史与进程列表。连接前脚本还会主动清掉进程里的 `PGPASSWORD`，防止 libpq 隐式使用。
+口令来源按优先级：`--password-file <文件>`（首行，去尾部空白）→ `SOP_DB_DSN` 里的完整连接串（含口令）→ `~/.pgpass`。**不读取 `PGPASSWORD`**；检测到 `--dsn` 内含口令、或命令行参数里出现 `password=` 时直接退出码 2，避免口令进 shell 历史与进程列表。连接前脚本还会主动清掉进程里的 `PGPASSWORD`，防止 libpq 隐式使用。
 
 连接串用 `psycopg.conninfo.conninfo_to_dict` 解析，支持 `postgresql://` URI 与 `keyword=value` 两种写法，不做手工切分。口令含 `@ : / %` 或空格时：URI 写法按百分号编码（例如 `p%40ss`），keyword 写法用单引号包住（例如 `password='p@ss:/% word'`）。日志与错误信息只显示 `user/host/port/dbname`，口令一律不回显、不落盘。
 
@@ -221,7 +221,7 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 
 ## 证据
 
-`docs/checks/` 是实跑产物，可用 `python scripts/make_evidence.py --dsn "$SOP_DB_DSN"` 重新生成：
+`docs/checks/` 是实跑产物，可用 `python scripts/make_evidence.py`（从 `SOP_DB_DSN` 读连接串）重新生成：
 
 | 文件 | 内容 |
 | --- | --- |
