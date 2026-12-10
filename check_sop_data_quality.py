@@ -5,9 +5,11 @@
 
 用法：
     python check_sop_data_quality.py --out-dir out --label bad
-    python check_sop_data_quality.py --dsn "$SOP_DB_DSN" --format json --rules Q01,Q05
+    python check_sop_data_quality.py --format json --rules Q01,Q05
 
-连接串由 --dsn 或环境变量 SOP_DB_DSN 提供（PostgreSQL DSN），口令另行通过 PGPASSWORD 或 .pgpass 提供。
+连接串由 --dsn 或环境变量 SOP_DB_DSN 提供（PostgreSQL DSN）。
+口令优先级：--password-file 文件 > SOP_DB_DSN 完整连接串 > ~/.pgpass。
+不读取 PGPASSWORD；检测到命令行参数携带口令时拒绝运行（退出码 2）。
 
 数据库连接串只从环境变量 SOP_DB_DSN 或 --dsn 读取，不写进报告、日志与代码。
 本脚本对数据库只发 SET（会话设置）与 SELECT，不写任何业务表。
@@ -42,6 +44,7 @@ LEVEL_ORDER = ("blocker", "warning")
 EXIT_OK = 0
 EXIT_BLOCKER = 1
 EXIT_CONFIG = 2
+EXIT_PRIVILEGE = 3
 REQUIRED_META = ("id", "name", "level", "target", "fix")
 
 
@@ -78,6 +81,11 @@ def parse_args(argv):
     parser.add_argument("--sample-limit", type=int, default=SAMPLE_LIMIT, help="每条规则输出的样例上限，默认 20")
     parser.add_argument("--strict", action="store_true", help="warning 也按失败处理（退出码 1）")
     parser.add_argument("--quiet", action="store_true", help="不打印逐条结果")
+    parser.add_argument(
+        "--password-file",
+        default=None,
+        help="从文件首行读取口令；不读 PGPASSWORD，禁止把口令写进命令行",
+    )
     parser.add_argument(
         "--selftest",
         action="store_true",
@@ -205,6 +213,85 @@ def redact(text, params=None):
     if password:
         text = text.replace(password, "***")
     return re.sub(r"(?i)(password\s*=\s*)('[^']*'|\S+)", r"\1***", text)
+
+
+def read_password_file(path):
+    """读取口令文件的首行（去掉尾部空白）；空文件视为配置错误。"""
+    file_path = Path(path).expanduser()
+    try:
+        text = file_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError("无法读取口令文件：" + file_path.name + "（" + str(exc.strerror) + "）")
+    lines = text.splitlines()
+    password = lines[0].strip() if lines else ""
+    if not password:
+        raise ConfigError("口令文件为空：" + file_path.name + "（第一行写口令，不要留空行）")
+    return password
+
+
+def reject_cli_password(args, params, argv=None):
+    """拒绝把口令写进命令行：--dsn 内含 password 或出现 password= 参数即退出码 2。"""
+    if args.dsn and params.get("password"):
+        raise ConfigError(
+            "不要把口令写进命令行 --dsn：请用环境变量 SOP_DB_DSN 的完整连接串，"
+            "或用 --password-file / ~/.pgpass 提供口令"
+        )
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    for token in tokens:
+        lowered = token.lower()
+        if lowered.startswith("--password-file"):
+            continue
+        if lowered.startswith("--password"):
+            raise ConfigError("命令行不接受口令参数：请用 --password-file 或 SOP_DB_DSN")
+        if "password=" in lowered:
+            raise ConfigError("命令行参数里检测到口令键值，拒绝运行：请改用 --password-file 或 SOP_DB_DSN 的连接串")
+
+
+def apply_password(args, params):
+    """按 --password-file > 连接串 > ~/.pgpass 的顺序取口令；显式不读 PGPASSWORD。"""
+    os.environ.pop("PGPASSWORD", None)
+    if args.password_file:
+        params["password"] = read_password_file(args.password_file)
+
+
+PRIVILEGE_SQL = (
+    "SELECT current_user, current_schema(), "
+    "has_schema_privilege(current_schema(), 'CREATE')"
+)
+
+
+def evaluate_privileges(user, schema, can_create, table_flags):
+    """把权限查询结果收敛成可判断的结构；缺 schema/缺表/缺 SELECT 都不放行。"""
+    available = [name for name, exists, _allowed in table_flags if exists]
+    missing_tables = [name for name, exists, _allowed in table_flags if not exists]
+    missing_select = [name for name, exists, allowed in table_flags if exists and not allowed]
+    return {
+        "user": user,
+        "schema": schema,
+        "can_create_schema": bool(can_create) if schema else False,
+        "checked_tables": available,
+        "missing_tables": missing_tables,
+        "missing_select": missing_select,
+        "ok": bool(schema) and not missing_tables and not missing_select,
+    }
+
+
+def check_privileges(conn):
+    """连库后先验证身份与对象权限：缺表或缺 SELECT 时由 main 返回退出码 3。"""
+    with conn.cursor() as cur:
+        assert_readonly(cur)
+        cur.execute(PRIVILEGE_SQL)
+        user, schema, can_create = cur.fetchone()
+        table_flags = []
+        for table in TARGET_TABLES:
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table,))
+            exists = bool(cur.fetchone()[0])
+            allowed = False
+            if exists:
+                cur.execute("SELECT has_table_privilege(%s, 'SELECT')", (table,))
+                allowed = bool(cur.fetchone()[0])
+            table_flags.append((table, exists, allowed))
+    return evaluate_privileges(user, schema, can_create, table_flags)
 
 
 def assert_readonly(cur):
@@ -721,6 +808,37 @@ def run_selftest():
             )
             ok("report-render", "markdown+json fields")
 
+        with tempfile.TemporaryDirectory() as pwdir:
+            pw = Path(pwdir) / "pw.txt"
+            pw.write_text("p@ss:/% word\n", encoding="utf-8")
+            assert read_password_file(str(pw)) == "p@ss:/% word"
+            empty = Path(pwdir) / "empty.txt"
+            empty.write_text("\n", encoding="utf-8")
+            try:
+                read_password_file(str(empty))
+                raise AssertionError("空口令文件应报错")
+            except ConfigError:
+                pass
+            ok("password-file", "first line + empty rejected")
+
+        try:
+            reject_cli_password(SimpleNamespace(dsn="postgresql://u@h/db"), {"password": "x"}, [])
+            raise AssertionError("命令行口令应被拒绝")
+        except ConfigError:
+            ok("cli-password", "rejected -> exit 2")
+
+        good = evaluate_privileges(
+            "sop_ro", "public", False, [("org", True, True), ("sop_instance", True, True)]
+        )
+        assert good["ok"] is True and good["can_create_schema"] is False
+        bad = evaluate_privileges(
+            "sop_ro", "public", False, [("org", True, True), ("sop_instance", True, False)]
+        )
+        assert bad["ok"] is False and bad["missing_select"] == ["sop_instance"]
+        missing = evaluate_privileges("sop_ro", "public", False, [("org", False, False)])
+        assert missing["ok"] is False and missing["missing_tables"] == ["org"]
+        ok("privilege-check", "select/missing -> exit 3")
+
         assert decide_exit_code({"blockers": 0, "warnings": 2, "total_hits": 2}, [], False) == EXIT_OK
         assert decide_exit_code({"blockers": 0, "warnings": 2, "total_hits": 2}, [], True) == EXIT_BLOCKER
         assert decide_exit_code({"blockers": 5, "warnings": 0, "total_hits": 5}, [{"rule": "Q01", "error": "boom"}], False) == EXIT_CONFIG
@@ -740,6 +858,8 @@ def main(argv=None):
         rules = load_rules(args.rules)
         dsn, dsn_source = resolve_dsn(args.dsn)
         params = parse_dsn(dsn)
+        reject_cli_password(args, params, argv)
+        apply_password(args, params)
         if args.schema:
             quote_ident(args.schema)
     except ConfigError as exc:
@@ -757,6 +877,35 @@ def main(argv=None):
         )
         return EXIT_CONFIG
     print("[db] " + describe_target(params))
+    try:
+        privilege = check_privileges(conn)
+    except ConfigError as exc:
+        print("[config] " + str(exc), file=sys.stderr)
+        conn.close()
+        return EXIT_CONFIG
+    except Exception as exc:
+        print("[privilege] 权限检查失败：" + type(exc).__name__ + ": " + redact(exc, params), file=sys.stderr)
+        conn.close()
+        return EXIT_PRIVILEGE
+    print(
+        "[privilege] user=" + str(privilege["user"])
+        + " schema=" + str(privilege["schema"])
+        + " can_create=" + ("yes" if privilege["can_create_schema"] else "no")
+        + " select=" + ("ok" if not privilege["missing_select"] else "missing")
+    )
+    if not privilege["ok"]:
+        if not privilege["schema"]:
+            print("[privilege] 当前 search_path 没有可用 schema，请用 --schema 指定或修正 search_path", file=sys.stderr)
+        if privilege["missing_tables"]:
+            print("[privilege] 目标表不存在：" + "、".join(privilege["missing_tables"]), file=sys.stderr)
+        if privilege["missing_select"]:
+            print(
+                "[privilege] 缺少 SELECT 权限：" + "、".join(privilege["missing_select"])
+                + "；请执行 GRANT SELECT ON TABLE <表> TO " + str(privilege["user"]) + " 后重试",
+                file=sys.stderr,
+            )
+        conn.close()
+        return EXIT_PRIVILEGE
     try:
         version = server_version(conn)
         before = table_counts(conn)

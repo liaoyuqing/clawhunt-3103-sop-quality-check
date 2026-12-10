@@ -1,4 +1,2 @@
-$ python -m pytest tests -q -m "not db"
-.....................                                                    [100%]
-21 passed, 42 deselected in 0.52s
-PYTEST_EXIT=0
+﻿..............................                                           [100%]
+30 passed, 42 deselected in 0.70s

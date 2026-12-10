@@ -167,7 +167,7 @@ def test_cli_selftest_passes_without_dsn(tmp_path):
     env["PYTHONIOENCODING"] = "utf-8"
     proc = _run_cli(["--selftest"], env=env, tmp_path=tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert "[selftest] PASS 9 checks, exit 0" in proc.stdout
+    assert "[selftest] PASS 12 checks, exit 0" in proc.stdout
     assert "[selftest] FAIL" not in proc.stdout + proc.stderr
 
 
@@ -178,3 +178,67 @@ def test_cli_selftest_ignores_unreachable_dsn(tmp_path):
     proc = _run_cli(["--selftest"], env=env, tmp_path=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "[selftest] PASS" in proc.stdout
+
+
+def test_password_file_reads_first_line_only(tmp_path):
+    path = tmp_path / "pw.txt"
+    path.write_text("p@ss:/% word\nsecond-line\n", encoding="utf-8")
+    assert checker.read_password_file(str(path)) == "p@ss:/% word"
+
+
+def test_empty_password_file_is_config_error(tmp_path):
+    path = tmp_path / "empty.txt"
+    path.write_text("\n", encoding="utf-8")
+    with pytest.raises(checker.ConfigError):
+        checker.read_password_file(str(path))
+
+
+def test_password_in_cli_dsn_is_rejected():
+    raw = "postgresql://" + "sop_ro:" + "p%40ss" + "@db.example.internal:5432/member_space"
+    args = types.SimpleNamespace(dsn=raw)
+    with pytest.raises(checker.ConfigError) as info:
+        checker.reject_cli_password(args, checker.parse_dsn(raw), [])
+    assert "--dsn" in str(info.value)
+
+
+def test_password_equals_token_is_rejected():
+    args = types.SimpleNamespace(dsn=None)
+    with pytest.raises(checker.ConfigError):
+        checker.reject_cli_password(args, {}, ["--dsn", "host=h password=x user=u dbname=d"])
+
+
+def test_pgpassword_environment_is_not_read(monkeypatch):
+    monkeypatch.setenv("PGPASSWORD", "must-not-be-used")
+    args = types.SimpleNamespace(dsn=None, password_file=None)
+    params = {}
+    checker.apply_password(args, params)
+    assert "password" not in params
+    assert "PGPASSWORD" not in os.environ
+
+
+def test_privilege_missing_select_fails():
+    info = checker.evaluate_privileges("sop_ro", "public", False, [("org", True, True), ("sop_instance", True, False)])
+    assert info["ok"] is False
+    assert info["missing_select"] == ["sop_instance"]
+
+
+def test_privilege_missing_table_fails():
+    info = checker.evaluate_privileges("sop_ro", "public", False, [("org", False, False)])
+    assert info["ok"] is False
+    assert info["missing_tables"] == ["org"]
+
+
+def test_readonly_role_without_create_is_ok():
+    info = checker.evaluate_privileges(
+        "sop_ro", "public", False, [("org", True, True), ("sop_step_run", True, True)]
+    )
+    assert info["ok"] is True and info["can_create_schema"] is False
+
+
+def test_cli_dsn_with_password_exits_2(tmp_path):
+    env = {key: value for key, value in os.environ.items() if key != "SOP_DB_DSN"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    raw = "postgresql://" + "sop_ro:" + "p%40ss" + "@db.example.invalid:5432/member_space"
+    proc = _run_cli(["--dsn", raw], env=env, tmp_path=tmp_path)
+    assert proc.returncode == 2, proc.stderr
+    assert "不要把口令写进命令行" in proc.stderr

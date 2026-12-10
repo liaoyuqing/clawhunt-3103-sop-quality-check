@@ -37,10 +37,10 @@ pip install -r requirements-dev.txt
 
 ```bash
 python check_sop_data_quality.py --selftest
-# 最后一行：[selftest] PASS 9 checks, exit 0
+# 最后一行：[selftest] PASS 12 checks, exit 0
 
 python -m pytest -q -m "not db"
-# 21 passed, 42 deselected
+# 30 passed, 42 deselected
 ```
 
 `--selftest` 用内置假查询结果驱动与真实运行相同的代码路径，不打开任何 socket，也不读 `SOP_DB_DSN`；数据库相关用例都标了 `db` 标记，离线时用 `-m "not db"` 跳过。
@@ -48,6 +48,8 @@ python -m pytest -q -m "not db"
 ## 连接串
 
 连接串只从环境变量 `SOP_DB_DSN`（或 `--dsn`）读取，不写进代码、报告和日志。报告里只记「来自环境变量」或「来自命令行」。
+
+口令来源按优先级：`--password-file <文件>`（首行，去尾部空白）→ `SOP_DB_DSN` 里的完整连接串（含口令）→ `~/.pgpass`。**不读取 `PGPASSWORD`**；检测到 `--dsn` 或命令行参数里出现 `password=` 时直接退出码 2，避免口令进 shell 历史与进程列表。连接前脚本还会主动清掉进程里的 `PGPASSWORD`，防止 libpq 隐式使用。
 
 连接串用 `psycopg.conninfo.conninfo_to_dict` 解析，支持 `postgresql://` URI 与 `keyword=value` 两种写法，不做手工切分。口令含 `@ : / %` 或空格时：URI 写法按百分号编码（例如 `p%40ss`），keyword 写法用单引号包住（例如 `password='p@ss:/% word'`）。日志与错误信息只显示 `user/host/port/dbname`，口令一律不回显、不落盘。
 
@@ -106,6 +108,7 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 | `--strict` | 关 | warning 也按失败处理（退出码 1） |
 | `--quiet` | 关 | 不打印逐条结果，只打印汇总 |
 | `--selftest` | 关 | 离线自测：不连数据库、不读连接串，跑通统计/样例/级别/对账/报告/退出码全链路 |
+| `--password-file` | 空 | 从文件首行读取口令；不读 `PGPASSWORD`，拒绝命令行口令 |
 
 ## 退出码
 
@@ -113,7 +116,8 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 | --- | --- |
 | 0 | 没有 blocker（只有 warning 也算通过） |
 | 1 | 存在 blocker；或加了 `--strict` 且存在 warning |
-| 2 | 配置或规则问题：没有连接串、连不上库、schema 名非法、规则文件头损坏、未知规则编号 |
+| 2 | 配置或规则问题：没有连接串、连不上库、schema 名非法、规则文件头损坏、未知规则编号、命令行携带口令 |
+| 3 | 连库后前置检查失败：目标表缺失，或当前角色缺少目标表的 `SELECT` 权限 |
 
 退出码就是流水线的闸门：`set -e` 或 `bash -e` 下直接失败，不需要再解析报告。
 
@@ -121,6 +125,7 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 
 三层，缺一不可：
 
+0. **连库先查权限**：`SELECT current_user, current_schema(), has_schema_privilege(current_schema(), 'CREATE')`，再逐表 `has_table_privilege(<表>, 'SELECT')`；缺表或缺 `SELECT` 时打印缺哪张表/哪项权限并以退出码 3 结束。`CREATE` 只提示不阻断——本工具只读，推荐的只读角色没有 `CREATE` 是预期。
 1. **会话只读**：建连后立刻 `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`，再 `SET statement_timeout = 60000`，连接上的写操作由 PostgreSQL 直接拒绝。
 2. **每个查询前断言**：每次 `SELECT` 前先 `SHOW transaction_read_only`，不是 `on` 就以退出码 2 中止，避免连接池或中间件把会话重置回可写。
 3. **角色层兜底 + 静态扫描**：生产环境建议用只读角色运行（见下），并在规则加载时只允许 `SELECT` / `WITH` 开头；`tests/test_readonly.py` 同时扫描脚本与 10 个规则文件里的写关键字。
@@ -183,11 +188,11 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 
 ```bash
 export SOP_DB_DSN='postgresql://checker@db.example.internal:5432/member_space'
-python -m pytest tests -q          # 全部 63 条
-python -m pytest tests -q -m "not db"   # 离线 21 条，不需要数据库
+python -m pytest tests -q          # 全部 72 条
+python -m pytest tests -q -m "not db"   # 离线 30 条，不需要数据库
 ```
 
-42 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束即 `DROP SCHEMA ... CASCADE`。另有 21 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` 子进程实跑。
+42 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束即 `DROP SCHEMA ... CASCADE`。另有 30 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 不被读取、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
 
 没设 `SOP_DB_DSN` 时数据库相关用例自动 skip，离线用例照常跑。
 
@@ -229,7 +234,8 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `ac-states.log` | 三项验收标准的状态与对应证据路径 |
 | `check-runs.log` | 三次运行的完整控制台输出 |
 | `selftest.txt` | `--selftest` 离线自测的 PASS 行与退出码 |
-| `pytest-offline.txt` / `pytest-summary.txt` | 离线 21 条与全部 63 条用例的计数与退出码 |
+| `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
+| `pytest-offline.txt` / `pytest-summary.txt` | 离线 30 条与全部 72 条用例的计数与退出码 |
 
 ## 许可
 

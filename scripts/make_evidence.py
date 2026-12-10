@@ -2,7 +2,7 @@
 """生成 docs/checks 下的交付证据：三份数据集的两份报告、退出码、行数前后快照、对账表、AC 状态表。
 
 用法：
-    python scripts/make_evidence.py --dsn "$SOP_DB_DSN" --schema t3103_evidence
+    SOP_DB_DSN='postgresql://...' python scripts/make_evidence.py --schema t3103_evidence
 说明：schema 是一次性 schema，脚本结束时 DROP CASCADE，不碰 public。
 """
 

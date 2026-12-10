@@ -61,7 +61,7 @@ def test_unreachable_database_exits_two(run_case):
         "exit-bad-dsn",
         dataset=None,
         dsn_mode="cli",
-        dsn_override="host=no-such-db.invalid port=5432 user=u password=p dbname=d",
+        dsn_override="host=no-such-db.invalid port=5432 user=u dbname=d",
     )
     assert proc.returncode == 2
     assert "[connect]" in proc.stderr

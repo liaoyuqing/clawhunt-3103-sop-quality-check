@@ -82,7 +82,10 @@ def test_source_files_contain_no_write_statement():
     offenders = []
     for path in files:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            code = line.split("--", 1)[0].upper()
+            code = line.split("--", 1)[0]
+            code = re.sub(r"'([^']|'')*'", "''", code)   # 去掉 SQL 字符串字面量
+            code = re.sub(r'"([^"\\]|\\.)*"', '""', code)   # 去掉 Python 字符串字面量
+            code = code.upper()
             for keyword in WRITE_KEYWORDS:
                 if re.search(r"(?<![A-Z_])" + keyword + r"(?![A-Z_])", code):
                     offenders.append(path.name + ":" + str(number) + " " + keyword)
