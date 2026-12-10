@@ -1,0 +1,202 @@
+# SOP 执行数据质量检查脚本
+
+复盘会前跑一遍，把 SOP 执行数据里会让复盘结论失真的问题先挑出来：10 条规则、Markdown + JSON 两份报告、blocker 存在时退出码 1，可直接挂进流水线。脚本只发 `SELECT`，运行前后各表行数不变。
+
+## 目录
+
+```text
+check_sop_data_quality.py    检查脚本（唯一入口）
+rules/                       10 条规则，一条一个 .sql，文件头写 id/name/level/target/fix
+fixtures/schema.sql          最小桩表结构（org / site / staff_account / sop_template_version / sop_instance / sop_step_run）
+fixtures/datasets.py         三份虚构数据集的构造函数（干净 / 埋错 / 只有 warning）
+fixtures/populate_bad.py     载入埋错数据集（另有 populate_clean.py / populate_warnings.py）
+fixtures/expected/           每份数据集的期望命中数，用于 --expect 对账
+tests/                       四项验收对应的 pytest 用例
+docs/rules.md                10 条规则的判定口径与边界
+docs/checks/                 实跑证据：三份报告、退出码、行数快照、对账表
+scripts/make_evidence.py     一键重跑并刷新 docs/checks
+```
+
+## 环境
+
+- Python 3.10 及以上（用到 `str | None` 之外的写法也兼容 3.10）。
+- PostgreSQL 16，`psycopg` 3.x（走 `psycopg[binary]`，无需本机编译）。
+- 一个能建 schema 的数据库账号即可；脚本本身只需要 `SELECT` 权限。
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+# 跑测试再加：
+pip install -r requirements-dev.txt
+```
+
+## 连接串
+
+连接串只从环境变量 `SOP_DB_DSN`（或 `--dsn`）读取，不写进代码、报告和日志。报告里只记「来自环境变量」或「来自命令行」。
+
+```bash
+export SOP_DB_DSN='postgresql://checker:secret@db.example.internal:5432/member_space'
+# Windows PowerShell: $env:SOP_DB_DSN = 'postgresql://checker:secret@db.example.internal:5432/member_space'
+```
+
+## 快速开始
+
+先建桩表并载入一份埋错数据集（演示与测试用，生产环境不用这一步）：
+
+```bash
+python fixtures/populate_bad.py --schema t3103_demo
+```
+
+再跑检查：
+
+```bash
+python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --label bad \
+    --expect fixtures/expected/bad.json
+```
+
+屏幕输出（节选，真实运行结果）：
+
+```text
+[Q01] blocker hits=3    samples=3   HIT
+[Q02] blocker hits=2    samples=2   HIT
+[Q03] warning hits=4    samples=4   HIT
+[Q04] blocker hits=2    samples=2   HIT
+[Q05] blocker hits=1    samples=1   HIT
+[Q06] warning hits=2    samples=2   HIT
+[Q07] blocker hits=3    samples=3   HIT
+[Q08] warning hits=2    samples=2   HIT
+[Q09] warning hits=1    samples=1   HIT
+[Q10] warning hits=2    samples=2   HIT
+[summary] rules=10 hit_rules=10 hits=22 blockers=11 warnings=11
+[reconcile] matched=true file=fixtures/expected/bad.json
+[exit] 1
+```
+
+`out/` 或 `--out-dir` 下会得到 `report-bad.md` 与 `report-bad.json`：汇总表 + 逐条明细（级别、命中数、样例记录 ID 最多 20 条、修复建议）+ 只读核对表 + 对账表。
+
+## 参数
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--dsn` | 空 | 连接串；缺省读 `SOP_DB_DSN`，两者都没有时退出码 2 |
+| `--schema` | 空 | 把检查限定在一个 schema；不传则用连接默认 schema |
+| `--out-dir` | `out` | 报告输出目录 |
+| `--label` | `run` | 报告文件名标签，产出 `report-<label>.md` / `.json` |
+| `--rules` | 全部 | 只跑指定规则，逗号分隔，如 `Q01,Q05` |
+| `--format` | `both` | `md` / `json` / `both` |
+| `--expect` | 空 | 期望命中数 JSON，用于埋入数与命中数对账 |
+| `--sample-limit` | 20 | 每条规则输出的样例记录 ID 上限 |
+| `--strict` | 关 | warning 也按失败处理（退出码 1） |
+| `--quiet` | 关 | 不打印逐条结果，只打印汇总 |
+
+## 退出码
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 没有 blocker（只有 warning 也算通过） |
+| 1 | 存在 blocker；或加了 `--strict` 且存在 warning |
+| 2 | 配置或规则问题：没有连接串、连不上库、schema 名非法、规则文件头损坏、未知规则编号 |
+
+退出码就是流水线的闸门：`set -e` 或 `bash -e` 下直接失败，不需要再解析报告。
+
+## 只读保证
+
+三层，缺一不可：
+
+1. **只读事务**：建连后立刻 `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`，连接上的任何写操作都会被 PostgreSQL 拒绝（测试里有一条用例专门验证 `UPDATE` 会抛 `ReadOnlySqlTransaction`）。同时设 `statement_timeout = 60000`，避免慢查询拖住复盘窗口。
+2. **只看不写**：规则文件只允许以 `SELECT` 或 `WITH` 开头（脚本加载时校验首词），每条规则在 savepoint 里执行，一条规则报错不影响其它规则。运行时前后各取一次 6 张目标表的 `count(*)`，不一致会在报告的只读核对表里标红；JSON 里 `readonly.unchanged` 为 `false`。
+3. **静态扫描**：`tests/test_readonly.py` 扫描检查脚本与 10 个规则文件，出现 `INSERT` / `UPDATE` / `DELETE` / `TRUNCATE` / `ALTER` / `CREATE` / `DROP` 等关键字即失败。
+
+## 规则表
+
+| 编号 | 名称 | 级别 | 对象 |
+| --- | --- | --- | --- |
+| Q01 | 步骤结束时间早于开始时间 | blocker | sop_step_run |
+| Q02 | 已完成实例缺少结束时间 | blocker | sop_instance |
+| Q03 | 跳过步骤原因为空 | warning | sop_step_run |
+| Q04 | 同一实例同一步骤存在多条未取消记录 | blocker | sop_step_run |
+| Q05 | 已完成实例仍有待处理步骤 | blocker | sop_instance |
+| Q06 | 步骤截止时间早于实例创建时间 | warning | sop_step_run |
+| Q07 | 步骤负责人指向已停用账号 | blocker | sop_step_run |
+| Q08 | 单步耗时超过 30 天 | warning | sop_step_run |
+| Q09 | 实例引用的模板版本不存在 | warning | sop_instance |
+| Q10 | 实例站点不属于该组织 | warning | sop_instance |
+
+判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)。级别口径：会让复盘结论明显失真的记 blocker（11 条），只让个别指标偏差的记 warning（11 条）。
+
+## 埋入数对账
+
+`fixtures/expected/bad.json` 形如：
+
+```json
+{
+  "dataset": "bad",
+  "rules": {"Q01": 3, "Q02": 2, "Q03": 4, "Q04": 2, "Q05": 1, "Q06": 2, "Q07": 3, "Q08": 2, "Q09": 1, "Q10": 2}
+}
+```
+
+`--expect` 会逐条比对，报告里多出「埋入数与命中数对账」表；不一致时 `reconciliation.matched` 为 `false`，`mismatches` 列出对不上的规则编号。
+
+## 三份数据集
+
+| 数据集 | 载入命令 | 规模 | 期望结果 |
+| --- | --- | --- | --- |
+| 干净 | `python fixtures/populate_clean.py --schema <s>` | 4 实例 / 9 步骤 | 全部 0 命中，退出码 0 |
+| 埋错 | `python fixtures/populate_bad.py --schema <s>` | 17 实例 / 35 步骤 | 22 命中（blocker 11 / warning 11），退出码 1 |
+| 只有 warning | `python fixtures/populate_warnings.py --schema <s>` | 5 实例 / 11 步骤 | 仅 Q03 命中 2 条，退出码 0 |
+
+数据全部虚构：组织名是「虚构示例空间」，人名是「示例员工」，ID 由固定命名空间的 uuid5 生成，重复载入结果一致。载入脚本按 `--schema` 建一次性 schema 并写入桩表，不会碰 `public`。
+
+## 测试
+
+```bash
+export SOP_DB_DSN='postgresql://checker:secret@db.example.internal:5432/member_space'
+python -m pytest tests -q
+```
+
+42 条用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束即 `DROP SCHEMA ... CASCADE`。
+
+没设 `SOP_DB_DSN` 时数据库相关用例自动 skip，静态扫描与规则首词用例仍会跑。
+
+## 接进流水线
+
+复盘前定时跑，或在发布流水线里拦一道：
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-review --format both
+# 退出码 1 = 有 blocker，流水线红灯，把 artifacts/sop-quality/report-pre-review.md 贴进复盘会材料
+```
+
+想让 warning 也拦流水线，加 `--strict`。只关心某几条规则时用 `--rules Q01,Q04,Q05`。
+
+## 换成真实表结构
+
+桩表只是最小契约。真实 S3-SOP 表上线后，三种做法任选：
+
+1. 直接改 `rules/*.sql` 里的表名与列名（规则头的 `target` 只用于报告展示）。
+2. 建一组同名视图把真实表映射成桩表形状，规则一行不改。
+3. 复制一份 `rules/` 改成真实列名，用 `--rules` 或替换目录切换。
+
+无论哪种，都要保留 `deleted_at`（软删除）与 `record_id` 第一列这两个约定。
+
+## 证据
+
+`docs/checks/` 是实跑产物，可用 `python scripts/make_evidence.py --dsn "$SOP_DB_DSN"` 重新生成：
+
+| 文件 | 内容 |
+| --- | --- |
+| `report-bad.md` / `.json` | 埋错数据集报告：22 命中、11/11、退出码 1、对账一致 |
+| `report-clean.md` / `.json` | 干净数据集报告：全 0、退出码 0 |
+| `report-warnings.md` / `.json` | 只有 warning 的数据集：Q03=2、退出码 0 |
+| `exit-codes.txt` | 三份数据集的退出码与汇总 |
+| `rowcount-before-after.txt` | 6 张表 × 3 份数据集的行数前后快照，delta 全 0 |
+| `expected-vs-actual.txt` | 30 行对账明细（每份数据集 10 条规则） |
+| `ac-states.log` | 三项验收标准的状态与对应证据路径 |
+| `check-runs.log` | 三次运行的完整控制台输出 |
+
+## 许可
+
+本仓库为交付件，代码与虚构数据可自由用于本项目的验收与二次开发。

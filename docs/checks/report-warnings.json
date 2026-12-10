@@ -1,0 +1,247 @@
+{
+  "report_version": "1.0",
+  "label": "warnings",
+  "generated_at": "2026-12-10T21:04:23+08:00",
+  "database": {
+    "server_version": "16.16",
+    "schema": "t3103_evidence"
+  },
+  "dsn_source": "环境变量 SOP_DB_DSN",
+  "readonly": {
+    "transaction_read_only": "on",
+    "tables": {
+      "org": {
+        "before": 2,
+        "after": 2,
+        "unchanged": true
+      },
+      "site": {
+        "before": 3,
+        "after": 3,
+        "unchanged": true
+      },
+      "staff_account": {
+        "before": 4,
+        "after": 4,
+        "unchanged": true
+      },
+      "sop_template_version": {
+        "before": 3,
+        "after": 3,
+        "unchanged": true
+      },
+      "sop_instance": {
+        "before": 5,
+        "after": 5,
+        "unchanged": true
+      },
+      "sop_step_run": {
+        "before": 11,
+        "after": 11,
+        "unchanged": true
+      }
+    },
+    "unchanged": true
+  },
+  "summary": {
+    "rules": 10,
+    "hit_rules": 1,
+    "total_hits": 2,
+    "blockers": 0,
+    "warnings": 2,
+    "exit_code": 0
+  },
+  "rules": [
+    {
+      "id": "Q01",
+      "name": "步骤结束时间早于开始时间",
+      "level": "blocker",
+      "target": "sop_step_run",
+      "fix": "以来源系统的审计日志核对真实时间戳；无法判定先后时把该步骤标为待人工复核，不要直接改写原始时间。",
+      "sql_file": "rules/Q01_step_finished_before_started.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q02",
+      "name": "已完成实例缺少结束时间",
+      "level": "blocker",
+      "target": "sop_instance",
+      "fix": "从步骤最长结束时间回填实例 finished_at；确实未走完的实例把状态改回 in_progress，不要让它被统计成已完成。",
+      "sql_file": "rules/Q02_completed_without_finished.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q03",
+      "name": "跳过步骤原因为空",
+      "level": "warning",
+      "target": "sop_step_run",
+      "fix": "要求执行人补一条跳过原因（代码或文本至少一个）；复盘前用模板原因批量回填并留痕，不要留空。",
+      "sql_file": "rules/Q03_skipped_without_reason.sql",
+      "hits": 2,
+      "samples": [
+        "d0d64bcc-79b6-52ff-9370-133a071867c3",
+        "f6a0c748-f870-5f66-b6c8-08e28db73b4b"
+      ],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q04",
+      "name": "同一实例同一步骤存在多条未取消记录",
+      "level": "blocker",
+      "target": "sop_step_run",
+      "fix": "保留一条有效记录，其余重复行改为 cancelled 并写明原因；重跑步骤前先关闭上一轮记录，避免完成率被重复计入。",
+      "sql_file": "rules/Q04_duplicate_active_step.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q05",
+      "name": "已完成实例仍有待处理步骤",
+      "level": "blocker",
+      "target": "sop_instance",
+      "fix": "核对实例状态与步骤状态谁是准的；步骤未做完就把实例回退为 in_progress，不要带着 pending 步骤报完成。",
+      "sql_file": "rules/Q05_completed_with_pending_step.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q06",
+      "name": "步骤截止时间早于实例创建时间",
+      "level": "warning",
+      "target": "sop_step_run",
+      "fix": "模板里 due_at 应按实例创建时间推算而不是写死日期；批量重算逾期判定，避免逾期率被系统性高估。",
+      "sql_file": "rules/Q06_due_before_instance_created.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q07",
+      "name": "步骤负责人指向已停用账号",
+      "level": "blocker",
+      "target": "sop_step_run",
+      "fix": "把在办步骤转派给在职负责人；历史步骤保留原负责人但标注移交，复盘统计按转派后责任人归属。",
+      "sql_file": "rules/Q07_disabled_assignee.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q08",
+      "name": "单步耗时超过 30 天",
+      "level": "warning",
+      "target": "sop_step_run",
+      "fix": "逐条确认是步骤真的拖了很久，还是有人忘了点完成；后者按实际完成时间修正，前者写进复盘结论作为流程瓶颈。",
+      "sql_file": "rules/Q08_step_duration_over_30d.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q09",
+      "name": "实例引用的模板版本不存在",
+      "level": "warning",
+      "target": "sop_instance",
+      "fix": "归档被删版本或把实例 version_no 纠正到实际发布的版本；复盘时按模板版本分组会把这类实例漏掉。",
+      "sql_file": "rules/Q09_unknown_template_version.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    },
+    {
+      "id": "Q10",
+      "name": "实例站点不属于该组织",
+      "level": "warning",
+      "target": "sop_instance",
+      "fix": "纠正 site_id 或 org_id 的归属，站点被跨组织引用时先查同步链路的写入来源；复盘按组织汇总前必须先修完。",
+      "sql_file": "rules/Q10_site_not_in_org.sql",
+      "hits": 0,
+      "samples": [],
+      "samples_truncated": false,
+      "error": null
+    }
+  ],
+  "reconciliation": {
+    "expected_file": "fixtures/expected/warnings.json",
+    "rows": [
+      {
+        "id": "Q01",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q02",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q03",
+        "expected": 2,
+        "actual": 2,
+        "matched": true
+      },
+      {
+        "id": "Q04",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q05",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q06",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q07",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q08",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q09",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      },
+      {
+        "id": "Q10",
+        "expected": 0,
+        "actual": 0,
+        "matched": true
+      }
+    ],
+    "mismatches": [],
+    "matched": true
+  },
+  "errors": []
+}

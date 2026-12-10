@@ -1,0 +1,10 @@
+# 验收标准状态（由 scripts/make_evidence.py 实跑生成，不是手填）
+AC1 | 埋错数据集 10 规则全部命中 | 期望 Q01..Q10 均 > 0 | 实测 Q01=3, Q02=2, Q03=4, Q04=2, Q05=1, Q06=2, Q07=3, Q08=2, Q09=1, Q10=2 | 证据 docs/checks/report-bad.json
+AC1 | 命中数与埋入数一致 | 期望 matched=true | 实测 matched=true | 证据 docs/checks/report-bad.json（reconciliation）
+AC1 | 干净数据集零命中 | 期望 0 | 实测 0 | 证据 docs/checks/report-clean.json
+AC2 | 干净数据集退出码 | 期望 0 | 实测 0 | 证据 docs/checks/exit-codes.txt
+AC2 | 存在 blocker 的退出码 | 期望 1 | 实测 1 | 证据 docs/checks/exit-codes.txt
+AC2 | 只有 warning 的退出码 | 期望 0 | 实测 0 | 证据 docs/checks/exit-codes.txt
+AC3 | 运行前后各表行数 | 期望 delta 全 0 | 实测 delta 全 0 | 证据 docs/checks/rowcount-before-after.txt
+AC3 | 会话只读 | 期望 on | 实测 on | 证据 docs/checks/report-bad.json（readonly）
+AC3 | 脚本里的写语句 | 期望 0 条 | 实测 0 条（只有 SET 与 SELECT） | 证据 tests/test_readonly.py 静态扫描用例
