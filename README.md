@@ -130,8 +130,8 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 
 三层，缺一不可：
 
-0. **普通会话先查权限**：`SELECT current_user, current_schema(), has_schema_privilege(current_schema(), 'CREATE')`，再逐表 `has_table_privilege(<表>, 'SELECT')`；缺表或缺 `SELECT` 时打印缺哪张表/哪项权限并以退出码 3 结束——此时还没有开只读事务。`CREATE` 只提示不阻断——本工具只读，推荐的只读角色没有 `CREATE` 是预期。
-1. **权限通过后再切只读**：`SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`，再 `SET statement_timeout = 60000`；连接上的写操作由 PostgreSQL 直接拒绝。
+0. **连上就切只读**：`SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`，再 `SET statement_timeout = 60000`，随后 `SHOW transaction_read_only` 断言为 `on`；连接上的写操作由 PostgreSQL 直接拒绝。
+1. **权限自检也跑在只读事务里**：`SELECT current_user, current_schema(), has_schema_privilege(current_schema(), 'CREATE')`，再逐表 `to_regclass` 判存在、`has_table_privilege(<表>, 'SELECT')` 判可读；缺表或缺 `SELECT` 时打印缺哪张表/哪项权限并以退出码 3 结束，此时一条规则都没执行。自检本身只有 SELECT，会话已是只读，不存在先后副作用。`CREATE` 只提示不阻断——本工具只读，推荐的只读角色没有 `CREATE` 是预期。
 2. **每个查询前断言**：每次 `SELECT` 前先 `SHOW transaction_read_only`，不是 `on` 就以退出码 2 中止，避免连接池或中间件把会话重置回可写。
 3. **角色层兜底 + 静态扫描**：生产环境建议用只读角色运行（见下），并在规则加载时只允许 `SELECT` / `WITH` 开头；`tests/test_readonly.py` 同时扫描脚本与 10 个规则文件里的写关键字。
 4. **SQL 拼装边界**：规则 SQL 只从仓库内 `rules/*.sql` 扫描，逐条校验父目录与只读首词，不接受命令行/环境变量路径；唯一的动态拼接量 `sample_limit` 由 `checked_sample_limit` 限定为 1..1000 的 int，非整数或越界直接退出码 2。
@@ -165,7 +165,7 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 | Q09 | 实例引用的模板版本不存在 | warning | sop_instance |
 | Q10 | 实例站点不属于该组织 | warning | sop_instance |
 
-判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)。级别口径：会让复盘结论明显失真的记 blocker（11 条），只让个别指标偏差的记 warning（11 条）。
+判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)。级别口径：会让复盘结论明显失真的记 blocker（Q01/Q02/Q04/Q05/Q07 五条，埋错集共命中 11 条），只让个别指标偏差的记 warning（Q03/Q06/Q08/Q09/Q10 五条，埋错集共命中 11 条），合计 22 条命中。
 
 ## 埋入数对账
 
@@ -198,7 +198,7 @@ python -m pytest tests -q          # 全部 76 条
 python -m pytest tests -q -m "not db"   # 离线 33 条，不需要数据库
 ```
 
-43 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且未进只读事务 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 33 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
+43 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且已进只读事务、一条规则未跑 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 33 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
 
 没设 `SOP_DB_DSN` 时数据库相关用例自动 skip，离线用例照常跑。
 

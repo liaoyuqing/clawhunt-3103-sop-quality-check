@@ -1,11 +1,16 @@
-# 前置权限检查实测（PG16.16）
+# 只读事务内权限自检实测（PG16.16）
+
+## 顺序说明
+
+main() 先 enter_readonly()（SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY + statement_timeout=60000 + assert_readonly），
+再 check_privileges()，最后才跑规则。权限自检语句全部是 SELECT，已在只读事务内执行。
 
 ## 正常角色（postgres）
 
-```text
-[db] user=postgres host=db.example.internal port=5433 dbname=dazi_test16
-[privilege] user=postgres schema=t3103_r5_51851b76 can_create=yes select=ok
+```
+[db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
+[privilege] user=postgres schema=t3103_r12_9c7fd9e7 can_create=yes select=ok
 [Q01] blocker hits=3    samples=3   HIT
 [Q02] blocker hits=2    samples=2   HIT
 [Q03] warning hits=4    samples=4   HIT
@@ -18,19 +23,26 @@
 [Q10] warning hits=2    samples=2   HIT
 [summary] rules=10 hit_rules=10 hits=22 blockers=11 warnings=11
 [reconcile] matched=true file=fixtures/expected/bad.json
-[report] docs\checks\report-bad.md
-[report] docs\checks\report-bad.json
+[report] out\diag\report-bad.md
+[report] out\diag\report-bad.json
 [exit] 1
 
 ```
 
 ## 受限角色（仅有 schema USAGE、无 SELECT）
 
-```text
-[db] user=postgres host=db.example.internal port=5433 dbname=dazi_test16
-[privilege] user=sop_ro schema=t3103_r5_51851b76 can_create=no select=missing
+```
+[db] user=postgres host=<数据库主机> dbname=<数据库名>
+[readonly] transaction_read_only=on
+[privilege] user=sop_ro schema=t3103_r12_9c7fd9e7 can_create=no select=missing
+
+[stderr]
 [privilege] 缺少 SELECT 权限：org、site、staff_account、sop_template_version、sop_instance、sop_step_run；请执行 GRANT SELECT ON TABLE <表> TO sop_ro 后重试
 
 ```
 
-受限角色退出码：3（EXIT_PRIVILEGE=3）
+受限角色退出码：3（EXIT_PRIVILEGE=3）；stdout 含 [readonly] transaction_read_only=on：是；出现规则/汇总行：否（一条规则都没跑）
+
+## 写语句静态扫描（主脚本 + rules/*.sql 共 11 个文件）
+
+匹配 INSERT/UPDATE/DELETE/TRUNCATE/DDL 关键字的结果：无（0 条）

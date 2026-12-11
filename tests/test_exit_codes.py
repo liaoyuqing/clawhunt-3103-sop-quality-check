@@ -84,17 +84,22 @@ def test_invalid_schema_name_exits_two(run_case):
     assert "[config]" in proc.stderr
     assert report is None
 
-def test_privilege_failure_exits_three_before_readonly(run_case):
-    """空 schema 缺目标表：先退出 3，输出里不应出现进入只读事务的标记。
+def test_privilege_failure_exits_three_inside_readonly(run_case):
+    """空 schema 缺目标表：会话已是只读事务，权限自检在事务内失败 → 退 3，且一条规则都没跑。
+
+    只读优先：enter_readonly() 在 check_privileges() 之前，权限查询本身也跑在
+    transaction_read_only=on 的事务里，因此自检不可能产生副作用。
 
     回归：Windows 下 stderr 重定向到文件时默认按 cp936 编码写字节；conftest 固定
     PYTHONIOENCODING=utf-8 后，这里的“目标表不存在”中文断言才能稳定读到。
     """
     proc, report = run_case("exit-privilege", dataset=None)
     assert proc.returncode == 3
+    assert "[readonly] transaction_read_only=on" in proc.stdout
     assert "[privilege]" in proc.stdout
     assert "目标表不存在" in proc.stderr
-    assert "[readonly]" not in proc.stdout
+    assert "[Q01]" not in proc.stdout
+    assert "[summary]" not in proc.stdout
     assert report is None
 
 def test_format_json_writes_only_the_json_report(run_case, tmp_path):

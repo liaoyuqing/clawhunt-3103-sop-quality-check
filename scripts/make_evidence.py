@@ -8,6 +8,7 @@
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -29,9 +30,11 @@ DATASETS = ("bad", "clean", "warnings")
 
 
 def scrub(text):
-    """把输出里的本机绝对路径换成仓库相对路径，证据文件里不留盘符路径。"""
+    """把输出里的本机绝对路径换成仓库相对路径；连接串的主机/端口/口令一律脱敏。"""
     for prefix in (str(ROOT) + "\\", str(ROOT) + "/", str(ROOT)):
         text = text.replace(prefix, "")
+    text = re.sub(r"host=\S+ port=\d+ dbname=\S+", "host=<数据库主机> dbname=<数据库名>", text)
+    text = re.sub(r"password=\S+", "password=***", text)
     return text.replace("\\", "/")
 
 
