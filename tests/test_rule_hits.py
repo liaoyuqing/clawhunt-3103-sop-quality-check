@@ -19,9 +19,46 @@ def test_all_ten_rules_hit_exactly_the_buried_counts(run_case):
     assert report["summary"]["hit_rules"] == 10
     assert report["summary"]["blockers"] == 11
     assert report["summary"]["warnings"] == 11
+    assert report["summary"]["distinct_records"] == 22
+    assert report["summary"]["overlap_records"] == 0
     assert report["reconciliation"]["matched"] is True
     assert report["reconciliation"]["mismatches"] == []
     assert proc.returncode == 1
+
+def test_join_duplicates_collapse_to_one_record(run_case, dsn, schema):
+    """规则 SQL 因 JOIN 出现重复行时：命中数与样例都按 DISTINCT record_id 去重，不重复计数。"""
+    import psycopg
+
+    import check_sop_data_quality as checker
+    from fixtures.datasets import quote_ident
+
+    run_case("dup-load", dataset="bad")
+    rule = {
+        "id": "Q99",
+        "name": "用例：JOIN 放大行数",
+        "level": "blocker",
+        "target": "sop_step_run",
+        "fix": "用例假规则",
+        # 同实例的每条步骤都会与同实例的其他步骤配对：单条记录被放大成多行。
+        "sql": (
+            "SELECT CAST(s.id AS text) AS record_id FROM sop_step_run AS s "
+            "JOIN sop_step_run AS peer ON peer.instance_id = s.instance_id"
+        ),
+        "sql_file": "rules/selftest",
+    }
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=20) as conn:
+        conn.execute("SET search_path TO " + quote_ident(schema))
+        checker.enter_readonly(conn)          # 与主流程一致：查询前进入只读事务
+        raw = conn.execute("SELECT count(*) FROM sop_step_run").fetchone()[0]
+        hits, samples = checker.execute_rule(conn, rule, 20)
+        amplified = conn.execute(
+            "SELECT count(*) FROM sop_step_run AS s JOIN sop_step_run AS peer ON peer.instance_id = s.instance_id"
+        ).fetchone()[0]
+    assert amplified > raw, (amplified, raw)
+    assert hits == raw                       # 去重后等于记录数，而不是 JOIN 放大的行数
+    assert len(samples) == 20 and len(set(samples)) == 20
+    assert len(set(samples)) <= hits
+
 
 def test_level_totals_match_the_rule_levels(run_case):
     proc, report = run_case("levels", dataset="bad")

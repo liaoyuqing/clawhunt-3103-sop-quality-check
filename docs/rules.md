@@ -11,7 +11,7 @@
 
 两张表都遵循统一约定：`id`、`org_id`、`site_id`、`created_at`、`created_by`、`updated_at`、`deleted_at`。**所有规则都只统计 `deleted_at IS NULL` 的行**：软删除的行属于历史留存，不参与复盘统计，也不该被当成数据质量问题。
 
-每条规则返回一个 `record_id` 列（被判定有问题的记录 ID），脚本用 `SELECT count(*) FROM (规则) AS hit_rows` 取命中数，再用 `ORDER BY record_id LIMIT 20` 取样例。因此规则只允许 `SELECT` / `WITH`，不得有副作用，也不要在 SQL 里写 `LIMIT`——样例上限由脚本统一控制（`--sample-limit`）。
+每条规则返回一个 `record_id` 列（被判定有问题的记录 ID），脚本用 `SELECT count(DISTINCT record_id) FROM (规则) AS hit_rows` 取命中数，再用 `SELECT DISTINCT record_id ... ORDER BY record_id LIMIT 20` 取样例——规则 SQL 因 JOIN 放大行数时，同一记录只算一次。命中合计按规则逐条累加；`summary.distinct_records` 是全部命中记录的并集大小，`summary.overlap_records` 是被两条及以上规则同时命中的记录数。因此规则只允许 `SELECT` / `WITH`，不得有副作用，也不要在 SQL 里写 `LIMIT`——样例上限由脚本统一控制（`--sample-limit`）。
 
 ## 级别怎么定
 

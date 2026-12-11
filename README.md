@@ -194,7 +194,7 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 
 ```bash
 export SOP_DB_DSN='postgresql://checker@db.example.internal:5432/member_space'
-python -m pytest tests -q          # 全部 79 条
+python -m pytest tests -q          # 全部 82 条
 python -m pytest tests -q -m "not db"   # 离线 33 条，不需要数据库
 ```
 
@@ -242,7 +242,7 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `selftest.txt` | `--selftest` 离线自测的 PASS 行与退出码 |
 | `selftest-rules.txt` | `--selftest-rules` 六组样本的 10 规则命中矩阵与退出码 |
 | `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
-| `pytest-offline.txt` / `pytest-summary.txt` | 离线 33 条与全部 79 条用例的计数与退出码 |
+| `pytest-offline.txt` / `pytest-summary.txt` | 离线 35 条与全部 82 条用例的计数与退出码 |
 
 ## 许可
 

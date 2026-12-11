@@ -151,6 +151,9 @@ def main(argv=None):
         "AC1 | 命中数与埋入数一致 | 期望 matched=true | 实测 matched="
         + ("true" if bad["reconciliation"]["matched"] else "false")
         + " | 证据 docs/checks/report-bad.json（reconciliation）",
+        "AC1 | 命中去重与跨规则重叠 | 期望 distinct=命中合计、overlap=0 | 实测 distinct="
+        + str(bad["summary"]["distinct_records"]) + " overlap=" + str(bad["summary"]["overlap_records"])
+        + " | 证据 docs/checks/report-bad.json（summary）",
         "AC1 | 干净数据集零命中 | 期望 0 | 实测 " + str(clean["summary"]["total_hits"]) + " | 证据 docs/checks/report-clean.json",
         "AC2 | 干净数据集退出码 | 期望 0 | 实测 " + str(clean["summary"]["exit_code"]) + " | 证据 docs/checks/exit-codes.txt",
         "AC2 | 存在 blocker 的退出码 | 期望 1 | 实测 " + str(bad["summary"]["exit_code"]) + " | 证据 docs/checks/exit-codes.txt",

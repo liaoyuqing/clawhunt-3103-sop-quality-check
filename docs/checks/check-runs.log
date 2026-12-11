@@ -1,7 +1,7 @@
 === dataset=bad exit=1 ===
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_ev_r12d can_create=yes select=ok
+[privilege] user=postgres schema=t3103_ev_f232e484 can_create=yes select=ok
 [Q01] blocker hits=3    samples=3   HIT
 [Q02] blocker hits=2    samples=2   HIT
 [Q03] warning hits=4    samples=4   HIT
@@ -12,7 +12,7 @@
 [Q08] warning hits=2    samples=2   HIT
 [Q09] warning hits=1    samples=1   HIT
 [Q10] warning hits=2    samples=2   HIT
-[summary] rules=10 hit_rules=10 hits=22 blockers=11 warnings=11
+[summary] rules=10 hit_rules=10 hits=22 blockers=11 warnings=11 distinct=22 overlap=0
 [reconcile] matched=true file=fixtures/expected/bad.json
 [report] docs/checks/report-bad.md
 [report] docs/checks/report-bad.json
@@ -21,7 +21,7 @@
 === dataset=clean exit=0 ===
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_ev_r12d can_create=yes select=ok
+[privilege] user=postgres schema=t3103_ev_f232e484 can_create=yes select=ok
 [Q01] blocker hits=0    samples=0   ok 
 [Q02] blocker hits=0    samples=0   ok 
 [Q03] warning hits=0    samples=0   ok 
@@ -32,7 +32,7 @@
 [Q08] warning hits=0    samples=0   ok 
 [Q09] warning hits=0    samples=0   ok 
 [Q10] warning hits=0    samples=0   ok 
-[summary] rules=10 hit_rules=0 hits=0 blockers=0 warnings=0
+[summary] rules=10 hit_rules=0 hits=0 blockers=0 warnings=0 distinct=0 overlap=0
 [reconcile] matched=true file=fixtures/expected/clean.json
 [report] docs/checks/report-clean.md
 [report] docs/checks/report-clean.json
@@ -41,7 +41,7 @@
 === dataset=warnings exit=0 ===
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_ev_r12d can_create=yes select=ok
+[privilege] user=postgres schema=t3103_ev_f232e484 can_create=yes select=ok
 [Q01] blocker hits=0    samples=0   ok 
 [Q02] blocker hits=0    samples=0   ok 
 [Q03] warning hits=2    samples=2   HIT
@@ -52,7 +52,7 @@
 [Q08] warning hits=0    samples=0   ok 
 [Q09] warning hits=0    samples=0   ok 
 [Q10] warning hits=0    samples=0   ok 
-[summary] rules=10 hit_rules=1 hits=2 blockers=0 warnings=2
+[summary] rules=10 hit_rules=1 hits=2 blockers=0 warnings=2 distinct=2 overlap=0
 [reconcile] matched=true file=fixtures/expected/warnings.json
 [report] docs/checks/report-warnings.md
 [report] docs/checks/report-warnings.json

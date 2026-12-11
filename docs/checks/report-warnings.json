@@ -1,10 +1,10 @@
 {
   "report_version": "1.0",
   "label": "warnings",
-  "generated_at": "2026-12-11T08:13:30+08:00",
+  "generated_at": "2026-12-11T09:30:45+08:00",
   "database": {
     "server_version": "16.16",
-    "schema": "t3103_ev_r12d"
+    "schema": "t3103_ev_f232e484"
   },
   "dsn_source": "环境变量 SOP_DB_DSN",
   "readonly": {
@@ -82,6 +82,8 @@
     "total_hits": 2,
     "blockers": 0,
     "warnings": 2,
+    "distinct_records": 2,
+    "overlap_records": 0,
     "exit_code": 0
   },
   "rules": [

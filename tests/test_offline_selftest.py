@@ -48,6 +48,50 @@ def _run_cli(extra, env=None, tmp_path=None):
     return proc
 
 
+def test_duplicate_rows_from_join_are_counted_once():
+    """规则 SQL 带 JOIN 时同一 record_id 会出现多行：命中数与样例都必须按 DISTINCT 去重。"""
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE t (id text, flag text);\n"
+        "CREATE TABLE u (id text, tid text);\n"
+        "INSERT INTO t VALUES ('r1', 'x'), ('r2', 'x'), ('r3', 'y');\n"
+        "INSERT INTO u VALUES ('u1', 'r1'), ('u2', 'r1'), ('u3', 'r2');\n"
+    )
+    # r1 被 JOIN 出 2 行：不去重会数成 3 命中，去重后是 2 条记录。
+    rule = {
+        "id": "Q99",
+        "name": "自测：JOIN 产生重复行",
+        "level": "blocker",
+        "target": "sop_step_run",
+        "fix": "自测假数据",
+        "sql": "SELECT CAST(t.id AS text) AS record_id FROM t JOIN u ON u.tid = t.id",
+        "sql_file": "rules/selftest",
+    }
+    hits, samples = checker.execute_rule(conn, rule, 20, check_readonly=False)
+    assert hits == 2, hits
+    assert samples == ["r1", "r2"], samples
+    assert len(set(samples)) == len(samples)
+    conn.close()
+
+
+def test_overlap_and_distinct_records_are_summarized():
+    """同一记录被多条规则命中时：命中合计仍按规则累加，另报去重条数与重叠条数。"""
+    results = [
+        {"level": "blocker", "hits": 2, "record_ids": ["r1", "r2"]},
+        {"level": "warning", "hits": 2, "record_ids": ["r2", "r3"]},
+        {"level": "warning", "hits": 0, "record_ids": []},
+    ]
+    summary = checker.summarize(results)
+    assert summary["total_hits"] == 4
+    assert summary["distinct_records"] == 3
+    assert summary["overlap_records"] == 1
+    # 有规则命中数超出扫描上限时只报总数，不给出失真的去重值。
+    capped = checker.summarize([{"level": "blocker", "hits": 9000, "record_ids": None}])
+    assert capped["total_hits"] == 9000
+    assert capped["distinct_records"] is None and capped["overlap_records"] is None
+
 def test_parse_uri_password_with_special_characters():
     params = checker.parse_dsn(
         "postgresql://" + "sop_ro:" + "p%40ss%3A%2F%25%20word" + "@db.example.internal:5432/member_space"
@@ -122,7 +166,16 @@ def test_selftest_counts_samples_and_severity():
     assert results[0]["samples_truncated"] is True
     assert results[1]["hits"] == 3 and len(results[1]["samples"]) == 3
     summary = checker.summarize(results)
-    assert summary == {"rules": 3, "hit_rules": 2, "total_hits": 28, "blockers": 25, "warnings": 3}
+    assert {key: summary[key] for key in ("rules", "hit_rules", "total_hits", "blockers", "warnings")} == {
+        "rules": 3,
+        "hit_rules": 2,
+        "total_hits": 28,
+        "blockers": 25,
+        "warnings": 3,
+    }
+    # 三条规则命中互不相同：去重后仍是 28 条，重叠 0。
+    assert summary["distinct_records"] == 28
+    assert summary["overlap_records"] == 0
 
 
 def test_readonly_assertion_rejects_non_readonly_session():

@@ -16,6 +16,7 @@ PGPASSWORD 是标准 libpq 变量：连接前读取一次并立即从进程环�
 """
 
 import argparse
+import collections
 import contextlib
 import datetime
 import json
@@ -47,6 +48,8 @@ EXIT_CONFIG = 2
 EXIT_PRIVILEGE = 3
 REQUIRED_META = ("id", "name", "level", "target", "fix")
 SAMPLE_LIMIT_MAX = 1000
+# 跨规则重叠统计需要把每条规则的命中 ID 全取回来；总命中超过这个量级时只报总数、不展开扫描。
+OVERLAP_SCAN_LIMIT = 5000
 
 
 class ConfigError(Exception):
@@ -441,14 +444,25 @@ def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only
     if verify_plan_only:
         verify_plan(conn, rule["sql"])          # 先证明这条规则的计划里没有写节点
     limit = checked_sample_limit(sample_limit)   # 已保证是 1..1000 的 int，才允许拼进 SQL
-    counted = "SELECT count(*) FROM (" + rule["sql"] + ") AS hit_rows"
+    # 规则 SQL 若带 JOIN，同一 record_id 可能出现多行：计数与取样都必须 DISTINCT，
+    # 否则命中数会大于实际记录数，与「命中数 = 埋入数」的对账口径冲突。
+    counted = "SELECT count(DISTINCT record_id) FROM (" + rule["sql"] + ") AS hit_rows"
     sampled = (
-        "SELECT record_id FROM (" + rule["sql"] + ") AS hit_rows "
+        "SELECT DISTINCT record_id FROM (" + rule["sql"] + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(limit)
     )
     total = execute(counted, conn, check_readonly=check_readonly)[0][0]
     samples = [row[0] for row in execute(sampled, conn, check_readonly=check_readonly)]
     return total, samples
+
+
+def rule_record_ids(conn, rule, check_readonly=True):
+    """取这条规则命中的全部 record_id（去重），用于跨规则重叠统计；超过上限则不展开。"""
+    sql = (
+        "SELECT DISTINCT record_id FROM (" + rule["sql"] + ") AS hit_rows "
+        "ORDER BY record_id LIMIT " + str(OVERLAP_SCAN_LIMIT + 1)
+    )
+    return [row[0] for row in execute(sql, conn, check_readonly=check_readonly)]
 
 
 def run_all_rules(conn, rules, sample_limit):
@@ -475,6 +489,10 @@ def run_all_rules(conn, rules, sample_limit):
                 entry["samples"] = samples
                 entry["samples_truncated"] = total > len(samples)
                 entry["plan_checked"] = True
+                # 逐规则命中 ID 只用于汇总重叠与去重计数；单条超过扫描上限就不展开，避免把库拖慢。
+                entry["record_ids"] = (
+                    rule_record_ids(conn, rule) if total <= OVERLAP_SCAN_LIMIT else None
+                )
                 results.append(entry)
             except Exception as exc:
                 entry["error"] = type(exc).__name__ + ": " + str(exc)
@@ -490,14 +508,27 @@ def run_all_rules(conn, rules, sample_limit):
 
 
 def summarize(results):
+    """命中合计是逐规则累加；同一记录被多条规则命中时各算一次，另给出重叠与去重后的条数。"""
     blockers = sum(entry["hits"] for entry in results if entry["level"] == "blocker")
     warnings = sum(entry["hits"] for entry in results if entry["level"] == "warning")
+    seen = collections.Counter()
+    expandable = True
+    for entry in results:
+        ids = entry.get("record_ids")
+        if entry["hits"] > 0 and ids is None:
+            expandable = False
+            continue
+        for record_id in set(ids or ()):
+            seen[record_id] += 1
+    overlap = sum(1 for count in seen.values() if count >= 2) if expandable else None
     return {
         "rules": len(results),
         "hit_rules": sum(1 for entry in results if entry["hits"] > 0),
         "total_hits": blockers + warnings,
         "blockers": blockers,
         "warnings": warnings,
+        "distinct_records": len(seen) if expandable else None,
+        "overlap_records": overlap,
     }
 
 
@@ -561,6 +592,10 @@ def render_markdown(context):
         + str(summary["warnings"])
         + "） |"
     )
+    distinct = summary.get("distinct_records")
+    overlap = summary.get("overlap_records")
+    lines.append("| 命中去重后记录数 | " + ("未展开" if distinct is None else str(distinct)) + " |")
+    lines.append("| 跨规则重叠记录数 | " + ("未展开" if overlap is None else str(overlap)) + " |")
     lines.append("| 退出码 | " + str(summary["exit_code"]) + " |")
     lines.append("| 连接串来源 | " + context["dsn_source"] + "（连接串不写入报告） |")
     lines.append("")
@@ -662,6 +697,8 @@ def build_report(args, dsn_source, version, txn_flag, before, after, results, er
         new = after_all.get(table)
         schema_rows[table] = {"before": old, "after": new, "unchanged": old == new}
     reconciliation = reconcile(args.expect, results) if args.expect else None
+    # record_ids 只服务于汇总阶段的重叠统计，报告里不再展开（避免 JSON 报告被全量 ID 撑大）。
+    public_rules = [{key: value for key, value in entry.items() if key != "record_ids"} for entry in results]
     return {
         "report_version": "1.0",
         "label": args.label,
@@ -676,7 +713,7 @@ def build_report(args, dsn_source, version, txn_flag, before, after, results, er
             "unchanged_all": all(item["unchanged"] for item in schema_rows.values()),
         },
         "summary": dict(summary, exit_code=exit_code),
-        "rules": results,
+        "rules": public_rules,
         "reconciliation": reconciliation,
         "errors": errors,
     }
@@ -715,6 +752,8 @@ def print_console(report, written, quiet):
         + " hits=" + str(summary["total_hits"])
         + " blockers=" + str(summary["blockers"])
         + " warnings=" + str(summary["warnings"])
+        + " distinct=" + str(summary.get("distinct_records"))
+        + " overlap=" + str(summary.get("overlap_records"))
     )
     if report["reconciliation"] is not None:
         rec = report["reconciliation"]
@@ -780,7 +819,7 @@ class _SelftestCursor:
             self.rows = [("selftest-stub",)]
         elif upper.startswith("SET "):
             self.rows = []
-        elif "COUNT(*)" in upper:
+        elif "COUNT(*)" in upper or "COUNT(DISTINCT RECORD_ID)" in upper:
             match = re.search(r"/\* rule:(Q\d+) \*/", text)
             if match:
                 self.rows = [(self.conn.counts.get(match.group(1), 0),)]
