@@ -194,11 +194,11 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 
 ```bash
 export SOP_DB_DSN='postgresql://checker@db.example.internal:5432/member_space'
-python -m pytest tests -q          # 全部 76 条
+python -m pytest tests -q          # 全部 79 条
 python -m pytest tests -q -m "not db"   # 离线 33 条，不需要数据库
 ```
 
-43 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且已进只读事务、一条规则未跑 / 格式开关）、`test_readonly.py`（行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 33 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
+46 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且已进只读事务、一条规则未跑 / 格式开关）、`test_readonly.py`（行数不变、全 schema 逐表行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词、规则改写 PUT/INSERT 被拒、每条规则都有 EXPLAIN 计划校验）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 33 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
 
 没设 `SOP_DB_DSN` 时数据库相关用例自动 skip，离线用例照常跑。
 
@@ -242,7 +242,7 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `selftest.txt` | `--selftest` 离线自测的 PASS 行与退出码 |
 | `selftest-rules.txt` | `--selftest-rules` 六组样本的 10 规则命中矩阵与退出码 |
 | `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
-| `pytest-offline.txt` / `pytest-summary.txt` | 离线 33 条与全部 76 条用例的计数与退出码 |
+| `pytest-offline.txt` / `pytest-summary.txt` | 离线 33 条与全部 79 条用例的计数与退出码 |
 
 ## 许可
 
