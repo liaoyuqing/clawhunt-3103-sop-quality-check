@@ -107,7 +107,7 @@ def parse_args(argv):
     parser.add_argument(
         "--selftest-rules",
         action="store_true",
-        help="离线规则自证：用内置 sqlite 内存库建最小表、灌 6 组固定样本，复用 execute_rule 跑 Q01–Q06",
+        help="离线规则自证：用内置 sqlite 内存库建最小表、灌 6 组固定样本，复用 execute_rule 跑 Q01–Q10",
     )
     return parser.parse_args(argv)
 
@@ -925,7 +925,7 @@ def _expect(q01=0, q02=0, q03=0, q04=0, q05=0, q06=0, q07=0, q08=0, q09=0, q10=0
 def sqlite_cases():
     """6 组固定样本：clean、bad 全类型、null 密集、软删、取消态、越界日期。
 
-    bad 组逐条复刻真库埋错集的 Q01–Q06 命中数（3/2/4/2/1/2），
+    bad 组逐条复刻真库埋错集的 Q01–Q10 命中数（3/2/4/2/1/2/3/3/1/2），
     其余组验证 NULL、软删、取消态与边界日期不会被误报。
     """
     clean = (
