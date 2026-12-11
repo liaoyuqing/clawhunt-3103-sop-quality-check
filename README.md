@@ -130,17 +130,28 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 
 ## 只读保证
 
-三层，缺一不可：
+六道闸，缺一不可：
 
 0. **连上就切只读**：`SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`，再 `SET statement_timeout = 60000`，随后 `SHOW transaction_read_only` 断言为 `on`；连接上的写操作由 PostgreSQL 直接拒绝。
 1. **权限自检也跑在只读事务里**：`SELECT current_user, current_schema(), has_schema_privilege(current_schema(), 'CREATE')`，再逐表 `to_regclass` 判存在、`has_table_privilege(<表>, 'SELECT')` 判可读；缺表或缺 `SELECT` 时打印缺哪张表/哪项权限并以退出码 3 结束，此时一条规则都没执行。自检本身只有 SELECT，会话已是只读，不存在先后副作用。`CREATE` 只提示不阻断——本工具只读，推荐的只读角色没有 `CREATE` 是预期。
 2. **每个查询前断言**：每次 `SELECT` 前先 `SHOW transaction_read_only`，不是 `on` 就以退出码 2 中止，避免连接池或中间件把会话重置回可写。
 3. **角色层兜底 + 静态扫描**：生产环境建议用只读角色运行（见下），并在规则加载时只允许 `SELECT` / `WITH` 开头；`tests/test_readonly.py` 同时扫描脚本与 10 个规则文件里的写关键字。
 4. **EXPLAIN 只出计划不执行**：`EXPLAIN (VERBOSE)` 不带 `ANALYZE`，只生成计划不跑语句；实测逐条规则 EXPLAIN 前后各表行数完全一致，见 `docs/checks/plan-check.txt`。
-5. **SQL 拼装边界**：规则 SQL 只从仓库内 `rules/*.sql` 扫描，逐条校验父目录与只读首词，不接受命令行/环境变量路径；唯一的动态拼接量 `sample_limit` 由 `checked_sample_limit` 限定为 1..1000 的 int，非整数或越界直接退出码 2。载入脚本拼 `SET search_path` 前先按白名单校验 schema 名（只允许 `^[A-Za-z_][A-Za-z0-9_]*# SOP 执行数据质量检查脚本
+5. **SQL 拼装边界**：规则 SQL 只从仓库内 `rules/*.sql` 扫描，逐条校验父目录与只读首词，不接受命令行/环境变量路径；唯一的动态拼接量 `sample_limit` 由 `checked_sample_limit` 限定为 1..1000 的 int，非整数或越界直接退出码 2。载入脚本拼 `SET search_path` 前先按白名单校验 schema 名（只允许 `^[A-Za-z_][A-Za-z0-9_]*$`，否则直接退出码 2）。
 
-复盘会前跑一遍，把 SOP 执行数据里会让复盘结论失真的问题先挑出来：10 条规则、Markdown + JSON 两份报告、blocker 存在时退出码 1，可直接挂进流水线。脚本只发 `SELECT`，运行前后各表行数不变。
+建议的只读角色（口令用 psql 的 `\password` 交互设置，不写进连接串、不提交到仓库）：
 
+```sql
+CREATE ROLE sop_ro LOGIN;
+GRANT CONNECT ON DATABASE member_space TO sop_ro;
+GRANT USAGE ON SCHEMA public TO sop_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO sop_ro;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO sop_ro;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_ro;
+-- 然后在 psql 里执行：\password sop_ro
+```
+
+测试覆盖：`test_readonly.py` 在只读连接里执行 `INSERT INTO sop_instance DEFAULT VALUES`，断言被 PostgreSQL 拒绝且 SQLSTATE 为 `25006` 或 `42501`；同时核对运行前后 6 张表的行数与 `pg_stat` 写计数均不变。
 ## 规则表
 
 | 编号 | 名称 | 级别 | 对象 |
@@ -152,11 +163,11 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 | Q05 | 已完成实例仍有待处理步骤 | blocker | sop_instance |
 | Q06 | 步骤截止时间早于实例创建时间 | warning | sop_step_run |
 | Q07 | 步骤负责人指向已停用账号 | blocker | sop_step_run |
-| Q08 | 单步耗时超过 30 天（含未完成已超期） | warning | sop_step_run |
+| Q08 | 单步耗时超过 30 天 | warning | sop_step_run |
 | Q09 | 实例引用的模板版本不存在 | warning | sop_instance |
 | Q10 | 实例站点不属于该组织 | warning | sop_instance |
 
-判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)。级别口径：会让复盘结论明显失真的记 blocker（Q01/Q02/Q04/Q05/Q07 五条，埋错集共命中 11 条），只让个别指标偏差的记 warning（Q03/Q06/Q08/Q09/Q10 五条，埋错集共命中 12 条），合计 23 条命中。
+判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)；Q08 是两分支并集，含「未完成但相对今天已超期 30 天以上」的步骤。级别口径：会让复盘结论明显失真的记 blocker（Q01/Q02/Q04/Q05/Q07 五条，埋错集共命中 11 条），只让个别指标偏差的记 warning（Q03/Q06/Q08/Q09/Q10 五条，埋错集共命中 12 条），合计 23 条命中。
 
 ## 埋入数对账
 
