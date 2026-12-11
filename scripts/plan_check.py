@@ -4,7 +4,7 @@
 用法：
     SOP_DB_DSN='postgresql://...' python scripts/plan_check.py --schema t3103_plan
 
-输出 docs/checks/plan-check.txt：对 10 条规则逐条 EXPLAIN (VERBOSE)，记录每张表在
+输出 docs/checks/plan-check.txt：对 10 条规则逐条 EXPLAIN (FORMAT JSON)，记录每张表在
 EXPLAIN 之前与之后的行数；delta 必须全为 0。脚本结束时按依赖反序删表、再删 schema。
 """
 
@@ -67,7 +67,7 @@ def main(argv=None):
     checked_schema_name(args.schema)
     reset_schema(args.dsn, args.schema)
     lines = [
-        "# EXPLAIN (VERBOSE) 只生成查询计划、不执行语句：下面每张表在计划前后行数必须一致。",
+        "# EXPLAIN (FORMAT JSON) 只生成查询计划、不执行语句：按 Node Type 校验无写节点，下面每张表在计划前后行数必须一致。",
         "# 生成方式：python scripts/plan_check.py --schema <一次性 schema>",
         "",
         "rule\ttable\tbefore\tafter\tdelta",

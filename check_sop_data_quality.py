@@ -420,22 +420,39 @@ def execute(sql, conn, params=None, check_readonly=False):
         cur.close()
 
 
-PLAN_WRITE_NODES = ("ModifyTable", "Insert on", "Update on", "Delete on", "Merge on")
+PLAN_WRITE_NODES = ("ModifyTable", "Insert", "Update", "Delete", "Merge")
+
+
+def plan_node_types(node, out):
+    """递归收集 EXPLAIN (FORMAT JSON) 里的 Node Type（对象与数组都进）。"""
+    if isinstance(node, dict):
+        node_type = node.get("Node Type")
+        if isinstance(node_type, str):
+            out.append(node_type)
+        for value in node.values():
+            plan_node_types(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            plan_node_types(value, out)
 
 
 def verify_plan(conn, sql):
     """EXPLAIN 只生成计划、不执行语句：计划里出现写节点就判定该规则不是只读。
 
-    这是「只执行 SELECT」的运行时证明（静态首词校验之外的第二道）：
-    真库路径每条规则执行前先 EXPLAIN，sqlite 自测路径不调用本函数。
+    用 EXPLAIN (FORMAT JSON)（同样不带 ANALYZE）：拿到结构化计划后按 Node Type
+    精确比对，不再对 Plan 文本做子串匹配，计划里的表名/别名/谓词写什么都不会误判。
+    真库路径每条规则执行前先校验，sqlite 自测路径不调用本函数。
     """
-    rows = execute("EXPLAIN (VERBOSE) " + sql, conn, check_readonly=True)
-    plan = chr(10).join(str(row[0]) for row in rows)
-    for node in PLAN_WRITE_NODES:
-        if node in plan:
-            raise ConfigError("规则包含写计划节点 " + node + "，拒绝执行：" + sql[:120])
-    if not any(word in plan for word in ("Scan", "Aggregate", "Sort", "Hash", "Join", "Result", "CTE")):
+    rows = execute("EXPLAIN (FORMAT JSON) " + sql, conn, check_readonly=True)
+    raw = rows[0][0]
+    plan = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    nodes = []
+    plan_node_types(plan, nodes)
+    if not nodes:
         raise ConfigError("规则计划为空或不可识别，拒绝执行：" + sql[:120])
+    for node_type in nodes:
+        if node_type in PLAN_WRITE_NODES:
+            raise ConfigError("规则包含写计划节点 " + node_type + "，拒绝执行：" + sql[:120])
     return True
 
 
@@ -814,7 +831,7 @@ class _SelftestCursor:
         if upper.startswith("SHOW TRANSACTION_READ_ONLY") or upper.startswith("SHOW DEFAULT_TRANSACTION_READ_ONLY"):
             self.rows = [(self.conn.readonly_flag,)]
         elif upper.startswith("EXPLAIN"):
-            self.rows = [("Seq Scan on sop_step_run  (cost=0.00..1.00 rows=1 width=32)",)]
+            self.rows = [(json.dumps([{"Plan": {"Node Type": "Seq Scan", "Relation Name": "sop_step_run"}}]),)]
         elif upper.startswith("SHOW SERVER_VERSION"):
             self.rows = [("selftest-stub",)]
         elif upper.startswith("SET "):

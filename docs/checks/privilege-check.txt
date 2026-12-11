@@ -6,7 +6,7 @@ main() 先 enter_readonly()：SET SESSION CHARACTERISTICS AS TRANSACTION READ ON
 + assert_session_readonly()（SHOW default_transaction_read_only 必须 on）+ assert_readonly()（SHOW transaction_read_only 必须 on）；
 再 check_privileges()（current_user / current_schema() / has_schema_privilege / to_regclass / has_table_privilege），最后才跑规则。
 权限自检语句全部是 SELECT，已在只读事务内执行，不可能产生副作用。
-每条规则执行前还会跑一次 EXPLAIN (VERBOSE)，计划里出现 ModifyTable / Insert on / Update on / Delete on / Merge on 即拒绝执行。
+每条规则执行前还会跑一次 EXPLAIN (FORMAT JSON)，递归取 Node Type，出现 ModifyTable / Insert / Update / Delete / Merge 即拒绝执行。
 
 ## 正常角色（postgres）
 

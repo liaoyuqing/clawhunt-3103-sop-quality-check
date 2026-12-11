@@ -136,7 +136,7 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 1. **权限自检也跑在只读事务里**：`SELECT current_user, current_schema(), has_schema_privilege(current_schema(), 'CREATE')`，再逐表 `to_regclass` 判存在、`has_table_privilege(<表>, 'SELECT')` 判可读；缺表或缺 `SELECT` 时打印缺哪张表/哪项权限并以退出码 3 结束，此时一条规则都没执行。自检本身只有 SELECT，会话已是只读，不存在先后副作用。`CREATE` 只提示不阻断——本工具只读，推荐的只读角色没有 `CREATE` 是预期。
 2. **每个查询前断言**：每次 `SELECT` 前先 `SHOW transaction_read_only`，不是 `on` 就以退出码 2 中止，避免连接池或中间件把会话重置回可写。
 3. **角色层兜底 + 静态扫描**：生产环境建议用只读角色运行（见下），并在规则加载时只允许 `SELECT` / `WITH` 开头；`tests/test_readonly.py` 同时扫描脚本与 10 个规则文件里的写关键字。
-4. **EXPLAIN 只出计划不执行**：`EXPLAIN (VERBOSE)` 不带 `ANALYZE`，只生成计划不跑语句；实测逐条规则 EXPLAIN 前后各表行数完全一致，见 `docs/checks/plan-check.txt`。
+4. **EXPLAIN 只出计划不执行**：`EXPLAIN (FORMAT JSON)` 不带 `ANALYZE`，只生成计划不跑语句；拿到结构化计划后递归比对 `Node Type`，命中 `ModifyTable/Insert/Update/Delete/Merge` 即拒绝（不做 Plan 文本子串匹配）；实测逐条规则 EXPLAIN 前后各表行数完全一致，见 `docs/checks/plan-check.txt`。
 5. **SQL 拼装边界**：规则 SQL 只从仓库内 `rules/*.sql` 扫描，逐条校验父目录与只读首词，不接受命令行/环境变量路径；唯一的动态拼接量 `sample_limit` 由 `checked_sample_limit` 限定为 1..1000 的 int，非整数或越界直接退出码 2。载入脚本拼 `SET search_path` 前先按白名单校验 schema 名（只允许 `^[A-Za-z_][A-Za-z0-9_]*$`，否则直接退出码 2）。
 
 建议的只读角色（口令用 psql 的 `\password` 交互设置，不写进连接串、不提交到仓库）：
@@ -244,7 +244,7 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `selftest.txt` | `--selftest` 离线自测的 PASS 行与退出码 |
 | `selftest-rules.txt` | `--selftest-rules` 六组样本的 10 规则命中矩阵与退出码 |
 | `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
-| `plan-check.txt` | 10 条规则逐条 EXPLAIN (VERBOSE) 前后各表行数，delta 全 0 |
+| `plan-check.txt` | 10 条规则逐条 EXPLAIN (FORMAT JSON) 前后各表行数，delta 全 0 |
 | `pytest-offline.txt` / `pytest-summary.txt` | 离线 35 条与全部 82 条用例的计数与退出码 |
 
 ## 许可

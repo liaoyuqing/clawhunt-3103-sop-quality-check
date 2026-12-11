@@ -311,6 +311,43 @@ def test_cli_dsn_with_password_exits_2(tmp_path):
     assert "不要把口令写进命令行" in proc.stderr
 
 
+def _plan_stub(monkeypatch, plan_doc):
+    """把 checker.execute 换成只回一行 EXPLAIN (FORMAT JSON) 的桩，验证计划校验本身。"""
+    calls = []
+
+    def fake_execute(sql, conn, params=None, check_readonly=False):
+        calls.append(sql)
+        return [(json.dumps(plan_doc) if isinstance(plan_doc, (list, dict)) else plan_doc,)]
+
+    monkeypatch.setattr(checker, "execute", fake_execute)
+    return calls
+
+
+def test_plan_json_write_node_is_rejected(monkeypatch):
+    # EXPLAIN (FORMAT JSON) 的结构化计划里出现写节点 -> 拒绝；判定按 Node Type 精确比对，
+    # 不再依赖 Plan 文本里的 'Insert on' 之类子串，表名带 insert 字样也不会误伤。
+    calls = _plan_stub(monkeypatch, [{"Plan": {"Node Type": "ModifyTable", "Operation": "Insert",
+                                      "Plans": [{"Node Type": "Seq Scan", "Relation Name": "sop_step_run__insert_log"}]}}])
+    with pytest.raises(checker.ConfigError) as info:
+        checker.verify_plan(None, "WITH x AS (SELECT 1) SELECT * FROM x")
+    assert "ModifyTable" in str(info.value)
+    assert calls and calls[0].startswith("EXPLAIN (FORMAT JSON) ")
+    assert "ANALYZE" not in calls[0].upper()
+
+
+def test_plan_json_read_only_plan_passes(monkeypatch):
+    _plan_stub(monkeypatch, [{"Plan": {"Node Type": "Aggregate", "Plans": [{"Node Type": "Index Scan",
+                               "Relation Name": "sop_step_run"}]}}])
+    assert checker.verify_plan(None, "SELECT 1 AS record_id") is True
+
+
+def test_plan_without_nodes_is_rejected(monkeypatch):
+    _plan_stub(monkeypatch, [{"Plan": {}}])
+    with pytest.raises(checker.ConfigError) as info:
+        checker.verify_plan(None, "SELECT 1 AS record_id")
+    assert "计划为空" in str(info.value)
+
+
 def test_sample_limit_must_be_int_in_range():
     assert checker.checked_sample_limit(1) == 1
     assert checker.checked_sample_limit(1000) == 1000
