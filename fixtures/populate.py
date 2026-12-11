@@ -15,7 +15,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from fixtures.datasets import DATASETS, EXPECTED_DIR, apply_dataset, create_schema  # noqa: E402
+from fixtures.datasets import (  # noqa: E402
+    DATASETS,
+    EXPECTED_DIR,
+    ConfigError,
+    apply_dataset,
+    checked_schema_name,
+    create_schema,
+)
 
 
 def run(dataset, argv=None):
@@ -27,6 +34,13 @@ def run(dataset, argv=None):
     dsn = (args.dsn or os.environ.get("SOP_DB_DSN", "")).strip()
     if not dsn:
         print("[config] 缺少连接串：请设置环境变量 SOP_DB_DSN 或传 --dsn", file=sys.stderr)
+        return 2
+    # SET search_path 不接受参数占位符，只能拼标识符，所以先按白名单校验 schema 名：
+    # 只允许 ^[A-Za-z_][A-Za-z0-9_]*$（最长 63 字符），不合法直接退出码 2，不连库。
+    try:
+        checked_schema_name(args.schema)
+    except ConfigError as exc:
+        print("[config] " + str(exc), file=sys.stderr)
         return 2
     if args.create_schema:
         create_schema(dsn, args.schema)

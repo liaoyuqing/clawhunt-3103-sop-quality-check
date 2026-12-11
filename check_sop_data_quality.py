@@ -896,6 +896,17 @@ SQLITE_STEP_COLUMNS = (
 )
 
 
+def _days_ago(days, hour=9, minute=0):
+    """相对今天往前推若干天的时刻字符串。
+
+    Q08 的「未完成但已超期」分支按 now() - started_at 判定，sqlite 侧等价写法用
+    julianday('now')，所以样本时间必须相对当前日期，写死日历日期会随时间推移失稳。
+    """
+    # 用 UTC：sqlite 的 julianday('now') 也是 UTC，两边口径一致。
+    moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    return moment.replace(hour=hour, minute=minute, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _si(iid, status, created, finished=None, deleted=None, site="site-1", version=1):
     """sqlite 样本：一条 sop_instance。"""
     return (iid, "org-1", site, "member-onboarding", version, status, None, finished, created, None, None, deleted)
@@ -938,7 +949,8 @@ def sqlite_cases():
          _si("b-i7", "running", "2026-02-01 09:00:00"),
          _si("b-i8", "completed", "2026-02-01 09:00:00", finished="2026-03-15 17:00:00", version=99),
          _si("b-i9", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00", site="site-2"),
-         _si("b-i10", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00", site="site-2")],
+         _si("b-i10", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00", site="site-2"),
+         _si("b-i11", "running", "2026-02-01 09:00:00")],
         [_ss("b-s1", "b-i7", "q01a", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 09:00:00"),
          _ss("b-s2", "b-i7", "q01b", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 10:00:00"),
          _ss("b-s3", "b-i7", "q01c", "completed", started="2026-02-02 12:00:00", finished="2026-02-02 11:00:00"),
@@ -955,8 +967,10 @@ def sqlite_cases():
          _ss("b-s14", "b-i8", "q07b", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 11:00:00", assignee="staff-2"),
          _ss("b-s15", "b-i8", "q07c", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 12:00:00", assignee="staff-2"),
          _ss("b-s16", "b-i8", "q08a", "completed", started="2026-01-01 09:00:00", finished="2026-03-15 09:00:00"),
-         _ss("b-s17", "b-i8", "q08b", "completed", started="2026-01-01 10:00:00", finished="2026-03-15 10:00:00")],
-        _expect(q01=3, q02=2, q03=4, q04=2, q05=1, q06=2, q07=3, q08=2, q09=1, q10=2),
+         _ss("b-s17", "b-i8", "q08b", "completed", started="2026-01-01 10:00:00", finished="2026-03-15 10:00:00"),
+         # 未完成但已超期 30 天：started_at 相对今天往前推 40 天，finished_at 为空。
+         _ss("b-s18", "b-i11", "q08c", "pending", started=_days_ago(40))],
+        _expect(q01=3, q02=2, q03=4, q04=2, q05=1, q06=2, q07=3, q08=3, q09=1, q10=2),
     )
     nulls = (
         "null",
@@ -965,7 +979,8 @@ def sqlite_cases():
         [_ss("n-s1", "n-i2", "q03a", "skipped"),
          _ss("n-s2", "n-i2", "q03b", "skipped", code="   ", text=""),
          _ss("n-s3", "n-i2", "null-start", "completed", finished="2026-04-01 10:00:00"),
-         _ss("n-s4", "n-i2", "null-finish", "completed", started="2026-04-01 10:00:00")],
+         # 刚开始没完成的步骤不算超期（3 天前开始，finished_at 为空）。
+         _ss("n-s4", "n-i2", "null-finish", "completed", started=_days_ago(3))],
         _expect(q02=1, q03=2),
     )
     soft = (
@@ -1053,10 +1068,14 @@ def run_selftest_rules():
                 for rule in rules:
                     sql_rule = rule
                     if rule["id"] == "Q08":
-                        # sqlite 没有 interval 类型：用 julianday 只替换这一条的时间差表达式。
+                        # sqlite 没有 interval / now()：用 julianday 等价改写这两处时间差表达式，
+                        # 两条分支（已完成耗时过长 / 未完成已超期）保持与 PG 版同构。
                         sql_rule = dict(rule, sql=rule["sql"].replace(
                             "s.finished_at - s.started_at > interval '30 days'",
                             "(julianday(s.finished_at) - julianday(s.started_at)) > 30",
+                        ).replace(
+                            "now() - s.started_at > interval '30 days'",
+                            "(julianday('now') - julianday(s.started_at)) > 30",
                         ))
                     hits, samples = execute_rule(conn, sql_rule, SAMPLE_LIMIT, check_readonly=False)
                     entry = {
@@ -1086,7 +1105,7 @@ def run_selftest_rules():
             finally:
                 conn.close()
         assert totals == {"Q01": 4, "Q02": 3, "Q03": 6, "Q04": 2, "Q05": 1, "Q06": 3,
-                         "Q07": 3, "Q08": 2, "Q09": 1, "Q10": 2}, "累计命中不一致：" + str(totals)
+                         "Q07": 3, "Q08": 3, "Q09": 1, "Q10": 2}, "累计命中不一致：" + str(totals)
         print("[selftest-rules] totals " + " ".join(q + "=" + str(totals[q]) for q in rule_ids))
         print("[selftest-rules] PASS " + str(checks) + " datasets, exit 0")
         return EXIT_OK

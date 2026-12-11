@@ -10,6 +10,7 @@ from fixtures.datasets import (
     mk_instance,
     mk_step,
     ts,
+    ts_days_ago,
     uid,
 )
 
@@ -82,14 +83,23 @@ def test_q06_null_due_at_is_not_before_instance_creation(run_case, dsn, schema):
     assert rule["hits"] == 1
     assert rule["samples"] == [uid("null-q06-b")]
 
-def test_q08_open_step_is_not_a_30_day_step(run_case, dsn, schema):
+def test_q08_open_step_over_30_days_is_hit_and_recent_open_step_is_not(run_case, dsn, schema):
+    """Q08 两个分支：已完成耗时超 30 天命中；未完成但已超期 30 天以上也命中；刚开始的在办步骤不命中。
+
+    旧口径只看 finished_at - started_at，「started_at 很久以前、finished_at 仍为空」的
+    在办步骤永远命不中，这正是复盘前最该挑出来的卡单。
+    """
     run_case("null-q08-load", dataset="clean")
     inst = base_instances()[uid("base-i3")]
-    insert_step(dsn, schema, mk_step(inst, "null-q08-a", "completed", "null_a", uid("staff-1"), ts(2026, 9, 1, 9), None))
+    # 已完成、耗时 75 天 → 命中
     insert_step(dsn, schema, mk_step(inst, "null-q08-b", "completed", "null_b", uid("staff-1"), ts(2026, 9, 1, 9), ts(2026, 11, 15, 9)))
+    # 40 天前开始、至今没点完成 → 同样命中
+    insert_step(dsn, schema, mk_step(inst, "null-q08-c", "pending", "null_c", uid("staff-1"), ts_days_ago(40), None))
+    # 3 天前开始、至今没点完成 → 未超期，不命中
+    insert_step(dsn, schema, mk_step(inst, "null-q08-d", "pending", "null_d", uid("staff-1"), ts_days_ago(3), None))
     rule = _only_rule(run_case("null-q08", extra=["--rules", "Q08"])[1])
-    assert rule["hits"] == 1
-    assert rule["samples"] == [uid("null-q08-b")]
+    assert rule["hits"] == 2
+    assert set(rule["samples"]) == {uid("null-q08-b"), uid("null-q08-c")}
 
 def test_q09_null_version_is_not_a_valid_version(run_case, dsn, schema):
     run_case("null-q09-load", dataset="clean")

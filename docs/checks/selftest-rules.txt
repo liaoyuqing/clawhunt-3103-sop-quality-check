@@ -4,13 +4,16 @@
 
 ```text
 [selftest-rules] clean Q01=0 Q02=0 Q03=0 Q04=0 Q05=0 Q06=0 Q07=0 Q08=0 Q09=0 Q10=0 exit=0
-[selftest-rules] bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 Q07=3 Q08=2 Q09=1 Q10=2 exit=1
+[selftest-rules] bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 Q07=3 Q08=3 Q09=1 Q10=2 exit=1
 [selftest-rules] null Q01=0 Q02=1 Q03=2 Q04=0 Q05=0 Q06=0 Q07=0 Q08=0 Q09=0 Q10=0 exit=1
 [selftest-rules] soft-delete Q01=0 Q02=0 Q03=0 Q04=0 Q05=0 Q06=0 Q07=0 Q08=0 Q09=0 Q10=0 exit=0
 [selftest-rules] cancelled Q01=0 Q02=0 Q03=0 Q04=0 Q05=0 Q06=0 Q07=0 Q08=0 Q09=0 Q10=0 exit=0
 [selftest-rules] out-of-range Q01=1 Q02=0 Q03=0 Q04=0 Q05=0 Q06=1 Q07=0 Q08=0 Q09=0 Q10=0 exit=1
-[selftest-rules] totals Q01=4 Q02=3 Q03=6 Q04=2 Q05=1 Q06=3 Q07=3 Q08=2 Q09=1 Q10=2
+[selftest-rules] totals Q01=4 Q02=3 Q03=6 Q04=2 Q05=1 Q06=3 Q07=3 Q08=3 Q09=1 Q10=2
 [selftest-rules] PASS 6 datasets, exit 0
 ```
 
-六组样本全 PASS、退出码 0；bad 组逐条 3/2/4/2/1/2/3/2/1/2 与真库埋错集一致。
+六组样本全 PASS、退出码 0；bad 组逐条 3/2/4/2/1/2/3/3/1/2 与真库埋错集一致。
+
+Q08 在这六组样本里跑的是与 PostgreSQL 同构的两分支口径：已完成且耗时超 30 天、
+未完成但相对今天已超期 30 天以上；sqlite 侧用 julianday('now') 等价替换 now()。

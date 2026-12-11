@@ -14,12 +14,12 @@ def test_all_ten_rules_hit_exactly_the_buried_counts(run_case):
     assert sorted(actual) == ["Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10"]
     assert actual == expected
     assert all(value > 0 for value in actual.values()), actual
-    assert sum(expected.values()) == 22
-    assert report["summary"]["total_hits"] == 22
+    assert sum(expected.values()) == 23
+    assert report["summary"]["total_hits"] == 23
     assert report["summary"]["hit_rules"] == 10
     assert report["summary"]["blockers"] == 11
-    assert report["summary"]["warnings"] == 11
-    assert report["summary"]["distinct_records"] == 22
+    assert report["summary"]["warnings"] == 12
+    assert report["summary"]["distinct_records"] == 23
     assert report["summary"]["overlap_records"] == 0
     assert report["reconciliation"]["matched"] is True
     assert report["reconciliation"]["mismatches"] == []
@@ -70,7 +70,7 @@ def test_level_totals_match_the_rule_levels(run_case):
     blocker_hits = sum(rule["hits"] for rule in report["rules"] if rule["level"] == "blocker")
     warning_hits = sum(rule["hits"] for rule in report["rules"] if rule["level"] == "warning")
     assert blocker_hits == report["summary"]["blockers"] == 11
-    assert warning_hits == report["summary"]["warnings"] == 11
+    assert warning_hits == report["summary"]["warnings"] == 12
     assert blocker_hits + warning_hits == report["summary"]["total_hits"]
 
 def test_samples_are_the_buried_records(run_case):
@@ -84,7 +84,7 @@ def test_samples_are_the_buried_records(run_case):
     assert samples["Q05"] == {uid("q05-i1")}
     assert samples["Q06"] == {uid("q06-s1"), uid("q06-s2")}
     assert samples["Q07"] == {uid("q07-s1"), uid("q07-s2"), uid("q07-s3")}
-    assert samples["Q08"] == {uid("q08-s1"), uid("q08-s2")}
+    assert samples["Q08"] == {uid("q08-s1"), uid("q08-s2"), uid("q08-s3")}
     assert samples["Q09"] == {uid("q09-i1")}
     assert samples["Q10"] == {uid("q10-i1"), uid("q10-i2")}
 
@@ -160,7 +160,7 @@ def test_markdown_matches_json(run_case, tmp_path):
     for rule in report["rules"]:
         assert "| " + rule["id"] + " |" in markdown
         assert str(rule["hits"]) in markdown
-    assert "| 命中合计 | 22（blocker 11 / warning 11） |" in markdown
+    assert "| 命中合计 | 23（blocker 11 / warning 12） |" in markdown
 
 def test_json_report_schema(run_case):
     proc, report = run_case("fields", dataset="bad")

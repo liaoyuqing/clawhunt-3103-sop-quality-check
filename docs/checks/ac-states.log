@@ -1,7 +1,7 @@
 # 验收标准状态（由 scripts/make_evidence.py 实跑生成，不是手填）
-AC1 | 埋错数据集 10 规则全部命中 | 期望 Q01..Q10 均 > 0 | 实测 Q01=3, Q02=2, Q03=4, Q04=2, Q05=1, Q06=2, Q07=3, Q08=2, Q09=1, Q10=2 | 证据 docs/checks/report-bad.json
+AC1 | 埋错数据集 10 规则全部命中 | 期望 Q01..Q10 均 > 0 | 实测 Q01=3, Q02=2, Q03=4, Q04=2, Q05=1, Q06=2, Q07=3, Q08=3, Q09=1, Q10=2 | 证据 docs/checks/report-bad.json
 AC1 | 命中数与埋入数一致 | 期望 matched=true | 实测 matched=true | 证据 docs/checks/report-bad.json（reconciliation）
-AC1 | 命中去重与跨规则重叠 | 期望 distinct=命中合计、overlap=0 | 实测 distinct=22 overlap=0 | 证据 docs/checks/report-bad.json（summary）
+AC1 | 命中去重与跨规则重叠 | 期望 distinct=命中合计、overlap=0 | 实测 distinct=23 overlap=0 | 证据 docs/checks/report-bad.json（summary）
 AC1 | 干净数据集零命中 | 期望 0 | 实测 0 | 证据 docs/checks/report-clean.json
 AC2 | 干净数据集退出码 | 期望 0 | 实测 0 | 证据 docs/checks/exit-codes.txt
 AC2 | 存在 blocker 的退出码 | 期望 1 | 实测 1 | 证据 docs/checks/exit-codes.txt

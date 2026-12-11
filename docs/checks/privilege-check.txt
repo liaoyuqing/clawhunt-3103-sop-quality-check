@@ -13,7 +13,7 @@ main() 先 enter_readonly()：SET SESSION CHARACTERISTICS AS TRANSACTION READ ON
 ```
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_r12_58dfbda8 can_create=yes select=ok
+[privilege] user=postgres schema=t3103_r14_3d731d93 can_create=yes select=ok
 [Q01] blocker hits=3    samples=3   HIT
 [Q02] blocker hits=2    samples=2   HIT
 [Q03] warning hits=4    samples=4   HIT
@@ -21,10 +21,10 @@ main() 先 enter_readonly()：SET SESSION CHARACTERISTICS AS TRANSACTION READ ON
 [Q05] blocker hits=1    samples=1   HIT
 [Q06] warning hits=2    samples=2   HIT
 [Q07] blocker hits=3    samples=3   HIT
-[Q08] warning hits=2    samples=2   HIT
+[Q08] warning hits=3    samples=3   HIT
 [Q09] warning hits=1    samples=1   HIT
 [Q10] warning hits=2    samples=2   HIT
-[summary] rules=10 hit_rules=10 hits=22 blockers=11 warnings=11
+[summary] rules=10 hit_rules=10 hits=23 blockers=11 warnings=12 distinct=23 overlap=0
 [reconcile] matched=true file=fixtures/expected/bad.json
 [report] out\diag\report-bad.md
 [report] out\diag\report-bad.json
@@ -37,7 +37,7 @@ main() 先 enter_readonly()：SET SESSION CHARACTERISTICS AS TRANSACTION READ ON
 ```
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=sop_ro schema=t3103_r12_58dfbda8 can_create=no select=missing
+[privilege] user=sop_ro schema=t3103_r14_3d731d93 can_create=no select=missing
 
 [stderr]
 [privilege] 缺少 SELECT 权限：org、site、staff_account、sop_template_version、sop_instance、sop_step_run；请执行 GRANT SELECT ON TABLE <表> TO sop_ro 后重试

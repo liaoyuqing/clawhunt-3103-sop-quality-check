@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import sys
 import time
 import uuid
@@ -37,6 +38,16 @@ def uid(label):
 def ts(year, month, day, hour=9, minute=0):
     return dt.datetime(year, month, day, hour, minute, tzinfo=TZ)
 
+
+def ts_days_ago(days, hour=9, minute=0):
+    """相对今天往前推若干天的时刻。
+
+    Q08 的「未完成但已超期」分支按 now() - started_at 判定，样本时间必须相对当前日期，
+    写死日历日期会随着时间推移变得不稳定。
+    """
+    today = dt.datetime.now(TZ).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return today - dt.timedelta(days=days)
+
 CONNECT_ATTEMPTS = 4
 CONNECT_TIMEOUT = 20
 
@@ -53,13 +64,27 @@ def connect(dsn, attempts=CONNECT_ATTEMPTS, timeout=CONNECT_TIMEOUT):
     raise last
 
 
+class ConfigError(ValueError):
+    """装载参数不合法：schema 名、数据集名等（退出码 2）。"""
+
+
+SCHEMA_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def checked_schema_name(name):
+    """schema 名白名单校验：只允许 ^[A-Za-z_][A-Za-z0-9_]*$，否则 ConfigError。
+
+    SET search_path 不接受参数占位符，所以只能把标识符拼进 SQL；因此这里用白名单
+    逐字符校验后再加双引号，杜绝把任意文本拼进 SET 语句。
+    """
+    if not isinstance(name, str) or not SCHEMA_NAME_RE.match(name) or len(name) > 63:
+        raise ConfigError("schema 名不合法：" + str(name))
+    return name
+
+
 def quote_ident(name):
-    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
-    if not name or len(name) > 63 or not name[0].isalpha():
-        raise ValueError("schema 名不合法：" + str(name))
-    if any(ch not in allowed for ch in name):
-        raise ValueError("schema 名不合法：" + str(name))
-    return chr(34) + name + chr(34)
+    checked = checked_schema_name(name)
+    return chr(34) + checked + chr(34)
 
 
 def mk_instance(label, org, site, status, created, started=None, finished=None, version=2, deleted=None):
@@ -210,13 +235,19 @@ def build_bad():
         mk_step(i12, "q07-s3", "completed", "review", a3, ts(2026, 11, 26, 10), ts(2026, 11, 26, 16), ts(2026, 11, 28)),
     ])
 
-    # Q08 x2：单步耗时超过 30 天（74 / 75 天）。
+    # Q08 x3：两条已完成但耗时超 30 天（74 / 75 天），外加一条未完成却已超期 30 天以上的在办步骤。
     i13 = mk_instance("q08-i1", o1, s1, "completed", ts(2026, 9, 1), ts(2026, 9, 1, 9), ts(2026, 11, 16, 17))
     instances.append(i13)
     steps.extend([
         mk_step(i13, "q08-s1", "completed", "matchmaking", a1, ts(2026, 9, 1, 10), ts(2026, 11, 15, 10), ts(2026, 9, 10)),
         mk_step(i13, "q08-s2", "completed", "review", a2, ts(2026, 9, 2, 10), ts(2026, 11, 15, 11), ts(2026, 9, 12)),
     ])
+    # 第三条：步骤还没点完成，但 started_at 是 40 天前（相对检查日已超 30 天），
+    # 旧口径只看 finished_at - started_at，这类在办步骤永远命不中；新口径用 now() - started_at 兜住。
+    overdue_started = ts_days_ago(40)
+    i18 = mk_instance("q08-i2", o1, s1, "in_progress", overdue_started - dt.timedelta(days=1), overdue_started)
+    instances.append(i18)
+    steps.append(mk_step(i18, "q08-s3", "pending", "long_running", a1, overdue_started, None))
 
     # Q09 x1：version_no 在 sop_template_version 中不存在（组织一只发布到 2）。
     i14 = mk_instance("q09-i1", o1, s1, "completed", ts(2026, 11, 28), ts(2026, 11, 28, 10), ts(2026, 11, 29, 17), version=7)

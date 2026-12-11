@@ -8,5 +8,7 @@ FROM sop_step_run AS s
 WHERE s.deleted_at IS NULL
   AND s.status <> 'cancelled'
   AND s.started_at IS NOT NULL
-  AND s.finished_at IS NOT NULL
-  AND s.finished_at - s.started_at > interval '30 days'
+  AND (
+        (s.finished_at IS NOT NULL AND s.finished_at - s.started_at > interval '30 days')
+     OR (s.finished_at IS NULL AND now() - s.started_at > interval '30 days')
+      )
