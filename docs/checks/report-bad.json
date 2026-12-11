@@ -1,10 +1,10 @@
 {
   "report_version": "1.0",
   "label": "bad",
-  "generated_at": "2026-12-11T22:12:12+08:00",
+  "generated_at": "2026-12-12T00:58:07+08:00",
   "database": {
     "server_version": "16.16",
-    "schema": "t3103_ev19"
+    "schema": "t3103_ev18"
   },
   "dsn_source": "环境变量 SOP_DB_DSN",
   "readonly": {
@@ -102,7 +102,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q02",
@@ -118,7 +118,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q03",
@@ -136,7 +136,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q04",
@@ -152,7 +152,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q05",
@@ -168,7 +168,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q06",
@@ -184,7 +184,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q07",
@@ -200,7 +200,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q08",
@@ -217,7 +217,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q09",
@@ -232,7 +232,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q10",
@@ -248,7 +248,7 @@
       ],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     }
   ],
   "reconciliation": {

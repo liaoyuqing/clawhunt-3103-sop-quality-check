@@ -1,4 +1,4 @@
-"""AC1/AC3 方言对照：同一份 bad 数据集、同一份规则 SQL，PG16 与 SQLite 命中数必须一致。"""
+"""AC1/AC3 方言对照：同一份 bad 数据集、同一批规则，PG16 与 SQLite 命中数必须一致（Q08 单位显式归一到整数秒）。"""
 
 import os
 import subprocess

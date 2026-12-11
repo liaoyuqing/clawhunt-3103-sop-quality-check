@@ -1,0 +1,29 @@
+# 只读守卫反向用例（由 scripts/readonly_guard.py 实跑生成）
+# 规则由运行时从 rules/*.sql 加载；静态检查只认首词 SELECT/WITH，下面的 CTE 写语句能绕过它。
+
+[1] 静态层：首词检查单独会放行
+sql=WITH d AS (DELETE FROM sop_step_run RETURNING id) SELECT id FROM d
+first_keyword=WITH is_read_only_sql=true
+
+[2] 单位归一：Q08 两方言同义
+pg_sql=SELECT CAST(s.id AS text) AS record_id FROM sop_step_run AS s WHERE s.deleted_at IS NULL AND s.status <> 'cancelled' AND s.started_at IS NOT NULL AND ( (s.finished_at IS NOT NULL AND EXTRACT(EPOCH FROM (s.finished_at - s.started_at)) > :window) OR (s.finished_at IS NULL AND s.started_at < :cutoff) )
+sqlite_sql=SELECT CAST(s.id AS text) AS record_id FROM sop_step_run AS s WHERE s.deleted_at IS NULL AND s.status <> 'cancelled' AND s.started_at IS NOT NULL AND ( (s.finished_at IS NOT NULL AND (s.finished_at - s.started_at) > :window) OR (s.finished_at IS NULL AND s.started_at < :cutoff) )
+sqlite_params={"cutoff": 1794416309, "window": 2592000}
+
+[3] 计划层：EXPLAIN (FORMAT JSON) 的 Node Type
+nodes=CTE Scan, ModifyTable, Seq Scan
+contains_ModifyTable=true
+[4] 产品路径：execute_rule() 在执行前拒绝
+rejected=true message=规则包含写计划节点 ModifyTable，拒绝执行：WITH d AS (DELETE FROM sop_step_run RETURNING id) SELECT id FROM d
+[5] 事务层：绕过计划校验直写被服务端只读事务拒绝
+ReadOnlySqlTransaction=true message=cannot execute SELECT in a read-only transaction
+[6] 行数层：全过程前后逐表行数
+org before=2 after=2 delta=0
+site before=3 after=3 delta=0
+sop_instance before=18 after=18 delta=0
+sop_step_run before=37 after=37 delta=0
+sop_template_version before=3 after=3 delta=0
+staff_account before=4 after=4 delta=0
+unchanged=true
+
+guard=ok

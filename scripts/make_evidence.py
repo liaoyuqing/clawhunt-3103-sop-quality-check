@@ -98,7 +98,7 @@ def main(argv=None):
 
     (out_dir / "check-runs.log").write_text("\n\n".join(console_blocks) + "\n", encoding="utf-8")
 
-    # 方言对照：同一份 bad 数据集、同一份规则 SQL 在 PG16 与 SQLite 上逐规则比对命中数。
+    # 方言对照：同一份 bad 数据集、同一批规则在 PG16 与 SQLite 上逐规则比对命中数。
     par_schema = args.schema + "_par"
     par_proc = subprocess.run(
         [
@@ -112,6 +112,20 @@ def main(argv=None):
     )
     if par_proc.returncode != 0:
         print("[parity] FAIL exit=" + str(par_proc.returncode) + "\n" + par_proc.stdout + par_proc.stderr, file=sys.stderr)
+
+    # 只读守卫反向用例：CTE 写语句被计划校验拒绝、直写被只读事务拒绝、行数不变。
+    guard_proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "readonly_guard.py"),
+            "--dsn", args.dsn,
+            "--schema", args.schema + "_guard",
+            "--out", str(out_dir / "readonly-guard.txt"),
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(ROOT),
+    )
+    if guard_proc.returncode != 0:
+        print("[guard] FAIL exit=" + str(guard_proc.returncode) + "\n" + guard_proc.stdout + guard_proc.stderr, file=sys.stderr)
 
     report = {}
     import json
@@ -182,7 +196,8 @@ def main(argv=None):
         + " | 证据 docs/checks/rowcount-before-after.txt",
         "AC3 | 会话只读 | 期望 on | 实测 " + bad["readonly"]["transaction_read_only"] + " | 证据 docs/checks/report-bad.json（readonly）",
         "AC1 | 离线样本可复现 | 期望 sha256 与仓库文件一致 | 实测 sha256=" + offline_digest + " | 证据 fixtures/offline（python scripts/make_fixtures.py）",
-        "AC3 | 脚本里的写语句 | 期望 0 条 | 实测 0 条（规则路径只有 SELECT/WITH；会话设置走连接参数，无 SET/SHOW） | 证据 tests/test_readonly.py 静态扫描用例",
+        "AC3 | 脚本里的写语句 | 期望 0 条 | 实测 0 条（会话设置走连接参数，无 SET/SHOW） | 证据 tests/test_readonly.py 静态扫描用例",
+        "AC3 | 运行时只读守卫 | 期望每条 PG 规则执行前计划校验 + CTE 写语句被拒 | 实测 plan_checked 全 true、WITH..DELETE 抛 ConfigError(ModifyTable)、直写抛 ReadOnlySqlTransaction | 证据 docs/checks/plan-check.txt、docs/checks/readonly-guard.txt",
     ]
     (out_dir / "ac-states.log").write_text("\n".join(ac_lines) + "\n", encoding="utf-8")
 
@@ -192,6 +207,7 @@ def main(argv=None):
     print("[evidence] 文件：" + ", ".join(sorted(path.name for path in out_dir.iterdir())))
     ok = all(run["exit"] == (1 if run["dataset"] == "bad" else 0) for run in runs)
     ok = ok and par_proc.returncode == 0 and "parity=ok" in par_proc.stdout
+    ok = ok and guard_proc.returncode == 0 and "guard=ok" in guard_proc.stdout
     return 0 if ok else 1
 
 

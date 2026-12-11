@@ -94,12 +94,6 @@ def parse_args(argv):
     parser.add_argument("--expect", default=None, help="期望命中数 JSON 文件，用于埋入数对账")
     parser.add_argument("--sample-limit", type=int, default=SAMPLE_LIMIT, help="每条规则输出的样例上限，默认 20")
     parser.add_argument("--strict", action="store_true", help="warning 也按失败处理（退出码 1）")
-    parser.add_argument(
-        "--verify-plan",
-        action="store_true",
-        help="诊断开关（默认关闭）：对每条规则跑 EXPLAIN (FORMAT JSON) 校验计划里没有写节点；"
-        "不属于默认的只读规则执行路径",
-    )
     parser.add_argument("--quiet", action="store_true", help="不打印逐条结果")
     parser.add_argument(
         "--password-file",
@@ -461,8 +455,9 @@ def verify_plan(conn, sql, params=None):
     """EXPLAIN 只生成计划、不执行语句：计划里出现写节点就判定该规则不是只读。
 
     用 EXPLAIN (FORMAT JSON)（同样不带 ANALYZE）：拿到结构化计划后按 Node Type
-    精确比对，不做 Plan 文本子串匹配。只有 --verify-plan 诊断开关会调用本函数，
-    默认规则路径不执行 EXPLAIN；sqlite 自测路径也不调用。
+    精确比对，不做 Plan 文本子串匹配。PostgreSQL 规则执行路径在每条规则执行前调用
+    本函数（首词静态检查只看 SELECT/WITH，拦不住 WITH ... DELETE 这类 CTE 写语句）；
+    sqlite 离线自测路径不调用。
     """
     rows = execute("EXPLAIN (FORMAT JSON) " + sql, conn, params=params, check_readonly=True)
     raw = rows[0][0]
@@ -482,6 +477,34 @@ def is_sqlite_connection(conn):
     return conn.__class__.__module__.split(".")[0] == "sqlite3"
 
 
+SQLITE_SQL_REWRITES = {
+    # 唯一一处方言改写：PostgreSQL 用 EXTRACT(EPOCH FROM interval) 显式取整数秒；
+    # 离线 SQLite 把时间列物化为 epoch 秒整数（load_offline_fixture 里统一换算），
+    # 因此减法本身就是秒。两边比较的都是整数秒，判定结果由 --selftest-rules 逐条对账。
+    "Q08": (
+        ("EXTRACT(EPOCH FROM (s.finished_at - s.started_at))",
+         "(s.finished_at - s.started_at)"),
+    ),
+}
+
+
+def rule_sql(conn, rule):
+    """返回规则在当前连接上要执行的 SQL。
+
+    PostgreSQL 原样返回 rules/*.sql；SQLite 只应用 SQLITE_SQL_REWRITES 里逐条声明的
+    改写（当前仅 Q08 一处）。声明的片段在规则里找不到即 ConfigError，避免静默跑成
+    另一种语义。
+    """
+    sql = rule["sql"]
+    if not is_sqlite_connection(conn):
+        return sql
+    for old, new in SQLITE_SQL_REWRITES.get(rule["id"], ()):
+        if old not in sql:
+            raise ConfigError("规则 " + rule["id"] + " 缺少已声明的 SQLite 改写片段：" + old)
+        sql = sql.replace(old, new)
+    return sql
+
+
 def _bind_params(sql, params, conn):
     """规则 SQL 用 :name 命名参数；psycopg 需要 %(name)s，这里只做占位符适配。
 
@@ -495,26 +518,31 @@ def _bind_params(sql, params, conn):
 
 
 def rule_params(conn, now=None):
-    """Q08 的阈值参数：PG 用 interval + timestamptz，SQLite 用整数秒（epoch）。"""
+    """Q08 的阈值参数：window 恒为整数秒；cutoff 在 PG 是 timestamptz、SQLite 是 epoch 秒。"""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - DURATION_LIMIT
+    window = int(DURATION_LIMIT.total_seconds())
     if is_sqlite_connection(conn):
-        return {"window": int(DURATION_LIMIT.total_seconds()), "cutoff": int(cutoff.timestamp())}
-    return {"window": DURATION_LIMIT, "cutoff": cutoff}
+        return {"window": window, "cutoff": int(cutoff.timestamp())}
+    return {"window": window, "cutoff": cutoff}
 
-def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only=False, now=None):
+
+def execute_rule(conn, rule, sample_limit, check_readonly=True, now=None):
     """执行单条规则，返回 (命中数, 样例 ID)；一行命中 = 一条违规记录行。
 
-    带 params 的规则（Q08）把阈值参数绑进 SQL，判定完全在 SQL 内完成；
-    PostgreSQL 与 SQLite 执行同一份 SQL 文本，只换绑定参数的类型。
+    PostgreSQL 路径在执行前先跑 verify_plan()：EXPLAIN (FORMAT JSON) 只出计划、不执行
+    语句，计划里出现写节点就拒绝，补上静态首词检查（只认 SELECT/WITH）拦不住的
+    WITH ... DELETE 型 CTE 写语句。带 params 的规则（Q08）把阈值参数绑进 SQL，
+    判定全部在 SQL 内完成。
     """
     params = rule_params(conn, now) if rule.get("params") else None
-    if verify_plan_only:
-        verify_plan(conn, rule["sql"], params)   # 先证明这条规则的计划里没有写节点
+    body = rule_sql(conn, rule)
+    if check_readonly and not is_sqlite_connection(conn):
+        verify_plan(conn, body, params)   # 执行前证明计划里没有写节点
     limit = checked_sample_limit(sample_limit)   # 已保证是 1..1000 的 int，才允许拼进 SQL
-    counted = "SELECT count(*) FROM (" + rule["sql"] + ") AS hit_rows"
+    counted = "SELECT count(*) FROM (" + body + ") AS hit_rows"
     sampled = (
-        "SELECT record_id FROM (" + rule["sql"] + ") AS hit_rows "
+        "SELECT record_id FROM (" + body + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(limit)
     )
     total = execute(counted, conn, params=params, check_readonly=check_readonly)[0][0]
@@ -524,13 +552,15 @@ def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only
 def rule_record_ids(conn, rule, check_readonly=True, now=None):
     """取这条规则命中的全部 record_id（去重），用于跨规则重叠统计；超过上限则不展开。"""
     params = rule_params(conn, now) if rule.get("params") else None
+    body = rule_sql(conn, rule)
     sql = (
-        "SELECT DISTINCT record_id FROM (" + rule["sql"] + ") AS hit_rows "
+        "SELECT DISTINCT record_id FROM (" + body + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(OVERLAP_SCAN_LIMIT + 1)
     )
     return [row[0] for row in execute(sql, conn, params=params, check_readonly=check_readonly)]
 
-def run_all_rules(conn, rules, sample_limit, verify_plan=False, now=None):
+
+def run_all_rules(conn, rules, sample_limit, now=None):
     results = []
     errors = []
     conn.autocommit = False
@@ -549,11 +579,11 @@ def run_all_rules(conn, rules, sample_limit, verify_plan=False, now=None):
                 "error": None,
             }
             try:
-                total, samples = execute_rule(conn, rule, sample_limit, verify_plan_only=verify_plan, now=now)
+                total, samples = execute_rule(conn, rule, sample_limit, now=now)
                 entry["hits"] = total
                 entry["samples"] = samples
                 entry["samples_truncated"] = total > len(samples)
-                entry["plan_checked"] = bool(verify_plan)
+                entry["plan_checked"] = not is_sqlite_connection(conn)
                 # 逐规则命中 ID 只用于汇总重叠与去重计数；单条超过扫描上限就不展开，避免把库拖慢。
                 entry["record_ids"] = (
                     rule_record_ids(conn, rule, now=now) if total <= OVERLAP_SCAN_LIMIT else None
@@ -995,7 +1025,7 @@ def run_selftest_rules():
             try:
                 results = []
                 for rule in rules:
-                    # 规则 SQL 原样执行：阈值参数绑定进去，判定全部在 SQL 内完成。
+                    # 阈值参数绑进 SQL；Q08 只做 rule_sql() 里已声明的 epoch 秒改写。
                     hits, samples = execute_rule(conn, rule, SAMPLE_LIMIT, check_readonly=False, now=SELFTEST_NOW)
                     entry = {
                         "id": rule["id"], "name": rule["name"], "level": rule["level"],
@@ -1263,7 +1293,7 @@ def main(argv=None):
         all_tables = schema_tables(conn)
         before_all = table_counts(conn, all_tables)
         before = {table: before_all[table] for table in TARGET_TABLES}
-        results, errors = run_all_rules(conn, rules, args.sample_limit, args.verify_plan)
+        results, errors = run_all_rules(conn, rules, args.sample_limit)
         after_all = table_counts(conn, all_tables)
         after = {table: after_all[table] for table in TARGET_TABLES}
         with conn.cursor() as cur:

@@ -1,10 +1,10 @@
 {
   "report_version": "1.0",
   "label": "clean",
-  "generated_at": "2026-12-11T22:12:18+08:00",
+  "generated_at": "2026-12-12T00:58:14+08:00",
   "database": {
     "server_version": "16.16",
-    "schema": "t3103_ev19"
+    "schema": "t3103_ev18"
   },
   "dsn_source": "环境变量 SOP_DB_DSN",
   "readonly": {
@@ -98,7 +98,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q02",
@@ -111,7 +111,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q03",
@@ -124,7 +124,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q04",
@@ -137,7 +137,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q05",
@@ -150,7 +150,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q06",
@@ -163,7 +163,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q07",
@@ -176,7 +176,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q08",
@@ -189,7 +189,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q09",
@@ -202,7 +202,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     },
     {
       "id": "Q10",
@@ -215,7 +215,7 @@
       "samples": [],
       "samples_truncated": false,
       "error": null,
-      "plan_checked": false
+      "plan_checked": true
     }
   ],
   "reconciliation": {

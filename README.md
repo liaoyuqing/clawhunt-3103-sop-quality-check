@@ -15,7 +15,7 @@ tests/                       四项验收对应的 pytest 用例；test_offline_
 docs/rules.md                10 条规则的判定口径与边界
 docs/checks/                 实跑证据：三份报告、退出码、行数快照、对账表
 scripts/make_evidence.py     一键重跑并刷新 docs/checks
-scripts/plan_check.py       --verify-plan 诊断：EXPLAIN 只出计划不执行，逐条规则前后行数快照
+scripts/plan_check.py       运行时计划校验证据：EXPLAIN 只出计划不执行，逐条规则前后行数快照
 scripts/anon_check.sh       匿名可读自检：codeload zip 与 raw README 都必须是 200
 ```
 
@@ -60,7 +60,7 @@ python scripts/make_fixtures.py --seed 20261210   # 重新生成，输出与仓�
 # sha256=e0011f1f8e877fce17a1fbb1f04922a053a794913e713cab42b51cdc0d315211 files=7 seed=20261210
 ```
 
-时间列以 UTC ISO-8601 文本写盘，装载时转成 Unix 秒（SQLite 没有 timestamptz），使规则 SQL 里的 `finished_at - started_at > :window` 与 PG 的 interval 比较同义。`tests/test_offline_selftest.py` 会比对生成结果与仓库文件逐字节一致。
+时间列以 UTC ISO-8601 文本写盘，装载时转成 Unix 秒（SQLite 没有 timestamptz）。Q08 在 SQL 内用 `EXTRACT(EPOCH FROM (finished_at - started_at)) > :window` 归一成整数秒；SQLite 仅此一处声明式改写（去掉 SQLite 不支持的 `EXTRACT(EPOCH FROM …)` 包装，减法本身即秒数差），单位与判定同义。`tests/test_offline_selftest.py` 会比对生成结果与仓库文件逐字节一致。
 
 ## 连接串
 
@@ -126,7 +126,7 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 | `--quiet` | 关 | 不打印逐条结果，只打印汇总 |
 | `--selftest` | 关 | 离线自测：不连数据库、不读连接串，跑通统计/样例/级别/对账/报告/退出码全链路 |
 | `--selftest-rules` | 关 | 离线规则自证：sqlite 内存库 + 6 组样本，复用规则执行函数跑 Q01–Q10 |
-| `--verify-plan` | 关 | 诊断开关：对每条规则跑 `EXPLAIN (FORMAT JSON)` 校验计划里没有写节点；默认不执行，不属于只读规则执行路径 |
+| 计划校验 | 恒开 | PostgreSQL 路径每条规则执行前先跑 `EXPLAIN (FORMAT JSON)` 校验计划里没有写节点；没有开关可关闭（`--verify-plan` 已移除） |
 | `--password-file` | 空 | 从文件首行读取口令；拒绝命令行口令 |
 
 ## 退出码
@@ -148,7 +148,7 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 1. **权限自检也跑在只读事务里**：`SELECT current_user, current_schema(), has_schema_privilege(current_schema(), 'CREATE')`，再逐表 `to_regclass` 判存在、`has_table_privilege(<表>, 'SELECT')` 判可读；缺表或缺 `SELECT` 时打印缺哪张表/哪项权限并以退出码 3 结束，此时一条规则都没执行。自检本身只有 SELECT，会话已是只读，不存在先后副作用。`CREATE` 只提示不阻断——本工具只读，推荐的只读角色没有 `CREATE` 是预期。
 2. **每个查询前断言**：每次 `SELECT` 前先用 `SELECT current_setting('transaction_read_only')` 读标志，不是 `on` 就以退出码 2 中止，避免连接池或中间件把会话重置回可写。
 3. **角色层兜底 + 静态扫描**：生产环境建议用只读角色运行（见下），并在规则加载时只允许 `SELECT` / `WITH` 开头；`tests/test_readonly.py` 同时扫描脚本与 10 个规则文件里的写关键字。
-4. **可选诊断：计划校验**：默认规则路径不执行 `EXPLAIN`；加 `--verify-plan` 才对每条规则跑 `EXPLAIN (FORMAT JSON)`（不带 `ANALYZE`，只生成计划不跑语句），递归比对 `Node Type`，命中 `ModifyTable/Insert/Update/Delete/Merge` 即拒绝；这是诊断工具，不属于只读规则执行路径，实测见 `docs/checks/plan-check.txt`。
+4. **运行时计划校验（默认、不可关闭）**：PostgreSQL 路径在每条规则执行前跑 `EXPLAIN (FORMAT JSON)`（不带 `ANALYZE`，只生成计划不跑语句），递归收集 `Node Type`，命中 `ModifyTable/Insert/Update/Delete/Merge` 就以 `ConfigError` 拒绝。静态首词检查只认 `SELECT`/`WITH`，会放行 `WITH d AS (DELETE …) SELECT …` 这类 CTE 写语句；计划校验补上这个洞。反向用例实测见 `docs/checks/readonly-guard.txt`，正向行数快照见 `docs/checks/plan-check.txt`。
 5. **SQL 拼装边界**：规则 SQL 只从仓库内 `rules/*.sql` 扫描，逐条校验父目录与只读首词，不接受命令行/环境变量路径；唯一的动态拼接量 `sample_limit` 由 `checked_sample_limit` 限定为 1..1000 的 int，非整数或越界直接退出码 2。装进连接参数 `options=-c search_path=…` 前先按白名单校验 schema 名（只允许 `^[A-Za-z_][A-Za-z0-9_]*$`，否则直接退出码 2）。
 
 建议的只读角色（口令用 psql 的 `\password` 交互设置，不写进连接串、不提交到仓库）：
@@ -179,7 +179,7 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 | Q09 | 实例引用的模板版本不存在 | warning | sop_instance |
 | Q10 | 实例站点不属于该组织 | warning | sop_instance |
 
-判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)；Q08 把 30 天阈值作为绑定参数（`:window` / `:cutoff`）传进 SQL，判定全部在 SQL 内完成，规则 SQL 里没有 `interval` / `now()`，**PostgreSQL 与 SQLite 执行同一份规则 SQL 文本**（PG 绑 interval + timestamptz，SQLite 绑整数秒）。命中口径是「一行命中 = 一条违规记录行」，按坏行逐条计数、不按实例去重，所以命中数与埋入数可以一一对账。级别口径：会让复盘结论明显失真的记 blocker（Q01/Q02/Q04/Q05/Q07 五条，埋错集共命中 11 条），只让个别指标偏差的记 warning（Q03/Q06/Q08/Q09/Q10 五条，埋错集共命中 12 条），合计 23 条命中。
+判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)；Q08 把 30 天阈值作为绑定参数（`:window` / `:cutoff`）传进 SQL，并在 SQL 内用 `EXTRACT(EPOCH FROM (finished_at - started_at)) > :window` 显式归一到整数秒，规则 SQL 里没有 `interval` / `now()`；**两方言比较的都是整数秒**（PG 绑整数秒 + timestamptz，SQLite 绑整数秒/epoch，且 SQLite 只有 Q08 一处已声明的 `EXTRACT(EPOCH …)` 包装改写，片段缺失即报错）。命中口径是「一行命中 = 一条违规记录行」，按坏行逐条计数、不按实例去重，所以命中数与埋入数可以一一对账。级别口径：会让复盘结论明显失真的记 blocker（Q01/Q02/Q04/Q05/Q07 五条，埋错集共命中 11 条），只让个别指标偏差的记 warning（Q03/Q06/Q08/Q09/Q10 五条，埋错集共命中 12 条），合计 23 条命中。
 
 ## 埋入数对账
 
@@ -212,7 +212,7 @@ python -m pytest tests -q          # 全部 93 条
 python -m pytest tests -q -m "not db"   # 离线 43 条，不需要数据库
 ```
 
-50 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且已进只读事务、一条规则未跑 / 格式开关）、`test_readonly.py`（行数不变、全 schema 逐表行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词、规则改写 PUT/INSERT 被拒、`--verify-plan` 开关默认关闭、显式开启后每条规则都有计划校验）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）、`test_dialect_parity.py`（同一份 bad 数据集在 PG16 与 SQLite 上逐规则命中数一致）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 43 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、规则 SQL 无 interval/now 的静态守卫、离线 runner 不改写 SQL 文本的回归守卫、Q05 按 pending 步骤行计数、Q08 阈值作为绑定参数、离线样本与仓库文件逐字节一致、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
+50 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且已进只读事务、一条规则未跑 / 格式开关）、`test_readonly.py`（行数不变、全 schema 逐表行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词、规则改写 PUT/INSERT 被拒、默认每条规则都有计划校验、CTE 写语句被计划校验与只读事务两层拒绝且行数不变）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）、`test_dialect_parity.py`（同一份 bad 数据集在 PG16 与 SQLite 上逐规则命中数一致）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 43 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、规则 SQL 无 interval/now 的静态守卫、SQLite 方言改写仅 Q08 一处且片段缺失即报错的回归守卫、Q05 按 pending 步骤行计数、Q08 阈值作为绑定参数、离线样本与仓库文件逐字节一致、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
 
 没设 `SOP_DB_DSN` 时数据库相关用例自动 skip，离线用例照常跑。
 
@@ -256,7 +256,8 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `selftest.txt` | `--selftest` 离线自测的 PASS 行与退出码 |
 | `selftest-rules.txt` | `--selftest-rules` 六组样本的 10 规则命中矩阵与退出码 |
 | `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
-| `plan-check.txt` | `--verify-plan` 诊断下 10 条规则逐条 EXPLAIN (FORMAT JSON) 前后各表行数，delta 全 0 |
+| `plan-check.txt` | 运行时计划校验下 10 条规则逐条 EXPLAIN (FORMAT JSON) 前后各表行数，delta 全 0 |
+| `readonly-guard.txt` | 只读守卫反向用例：静态首词放行 CTE 写语句、计划出现 ModifyTable、`execute_rule()` 拒绝、直写被只读事务拒绝、行数不变 |
 | `dialect-parity.txt` | 同一份 bad 数据集、同一份规则 SQL 在 PG16 与 SQLite 上的逐规则命中数对照，parity=ok |
 | `pytest-offline.txt` / `pytest-summary.txt` | 离线 43 条与全部 93 条用例的计数与退出码 |
 

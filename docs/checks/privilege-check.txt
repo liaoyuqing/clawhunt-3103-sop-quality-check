@@ -2,7 +2,7 @@
 
 ## 顺序说明
 
-main() 先 enter_readonly()：只读与超时都在连接参数里（options='-c default_transaction_read_only=on -c statement_timeout=60000'），连上即生效，进程内不发 SET；enter_readonly() 只断言——assert_session_readonly() 用 SELECT current_setting('default_transaction_read_only')、assert_readonly() 用 SELECT current_setting('transaction_read_only') 读取标志，两者都必须 on。再 check_privileges()（current_user / current_schema() / has_schema_privilege / to_regclass / has_table_privilege），最后才跑规则。权限自检语句全部是 SELECT，已在只读会话内执行，不可能产生副作用。默认规则路径只有 SELECT；EXPLAIN (FORMAT JSON) 计划校验是独立诊断开关 --verify-plan（默认关闭），不属于只读规则执行路径。
+main() 先 enter_readonly()：只读与超时都在连接参数里（options='-c default_transaction_read_only=on -c statement_timeout=60000'），连上即生效，进程内不发 SET；enter_readonly() 只断言——assert_session_readonly() 用 SELECT current_setting('default_transaction_read_only')、assert_readonly() 用 SELECT current_setting('transaction_read_only') 读取标志，两者都必须 on。再 check_privileges()（current_user / current_schema() / has_schema_privilege / to_regclass / has_table_privilege），最后才跑规则。权限自检语句全部是 SELECT，已在只读会话内执行，不可能产生副作用。每条 PG 规则执行前都会先做 EXPLAIN (FORMAT JSON) 计划校验（默认、不可关闭）：EXPLAIN 本身只生成计划、不执行语句，因此在上述权限场景的输出与退出码不变的前提下，多出的仅是每条规则一次的只读计划请求；反向用例见 docs/checks/readonly-guard.txt。
 
 ## 正常角色（postgres）
 

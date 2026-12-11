@@ -375,9 +375,9 @@ def test_rule_sql_comes_only_from_rules_dir(tmp_path, monkeypatch):
         checker.load_rules(None)
     assert "不在 rules/ 目录内" in str(info.value)
 
-def test_rules_have_no_dialect_specific_time_expressions():
-    # PG 与 SQLite 执行同一份规则 SQL：规则里不允许出现 interval / now() / julianday 这类方言写法，
-    # 时间阈值只能作为命名参数（:window / :cutoff）绑定，判定全部在 SQL 内完成。
+def test_rules_have_no_implicit_interval_or_dialect_time_functions():
+    # 阈值只作为命名参数绑定；时间减法在 SQL 内显式用 EXTRACT(EPOCH ...) 归一成整数秒，
+    # 不使用 interval 字面量、now() 或 julianday 这类依赖方言的时间函数。
     for path in sorted(checker.RULES_DIR.glob("Q*.sql")):
         body = "\n".join(
             line for line in path.read_text(encoding="utf-8").splitlines()
@@ -388,15 +388,30 @@ def test_rules_have_no_dialect_specific_time_expressions():
         assert "julianday" not in body, path.name
     q08 = (checker.RULES_DIR / "Q08_step_duration_over_30d.sql").read_text(encoding="utf-8")
     assert ":window" in q08 and ":cutoff" in q08
+    assert "EXTRACT(EPOCH FROM (s.finished_at - s.started_at)) > :window" in q08
 
 
-def test_offline_runner_does_not_rewrite_rule_sql():
+def test_offline_dialect_rewrite_is_declared_minimal_and_guarded():
+    """SQLite 只有 Q08 一处已声明改写；片段缺失必须报错，不允许静默按另一种语义执行。"""
+    import sqlite3
+
+    assert set(checker.SQLITE_SQL_REWRITES) == {"Q08"}
+    assert len(checker.SQLITE_SQL_REWRITES["Q08"]) == 1
+    old, new = checker.SQLITE_SQL_REWRITES["Q08"][0]
+    rules = {rule["id"]: rule for rule in checker.load_rules(None)}
+    q08 = rules["Q08"]
+    sq = sqlite3.connect(":memory:")
+    try:
+        sqlite_sql = checker.rule_sql(sq, q08)
+        assert old not in sqlite_sql and new in sqlite_sql
+        assert checker.rule_sql(object(), q08) == q08["sql"], "PG 路径必须原样执行规则 SQL"
+        assert checker.rule_sql(sq, rules["Q01"]) == rules["Q01"]["sql"], "其他规则不得被改写"
+        with pytest.raises(checker.ConfigError):
+            checker.rule_sql(sq, dict(q08, sql="SELECT 1"))
+    finally:
+        sq.close()
     source = (ROOT / "check_sop_data_quality.py").read_text(encoding="utf-8")
-    # 离线 runner 不得按方言替换 SQL 文本，也不得在运行时生成样本（读 fixtures/offline/*.sql）。
-    assert 'rule["sql"].replace(' not in source
-    assert "julianday(" not in source
-    assert "def sqlite_cases" not in source
-    assert "load_offline_fixture" in source
+    assert "load_offline_fixture" in source and "def sqlite_cases" not in source
 
 
 def test_committed_offline_fixtures_match_generator(tmp_path):

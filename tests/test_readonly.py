@@ -132,30 +132,64 @@ def test_schema_wide_row_counts_are_unchanged(run_case):
     assert report["readonly"]["unchanged_all"] is True
 
 
-def test_plan_check_is_opt_in_and_off_by_default(run_case):
-    """默认规则路径不做 EXPLAIN：报告里 plan_checked 全为 False，证明规则执行只发 SELECT。"""
-    proc, report = run_case("ro-plan-off", dataset="clean")
+def test_plan_guard_runs_for_every_rule_by_default(run_case):
+    """默认规则路径在每条规则执行前做 EXPLAIN (FORMAT JSON) 计划校验，report.plan_checked 全为 True。"""
+    proc, report = run_case("ro-plan-default", dataset="clean")
     assert report["rules"]
-    assert all(entry.get("plan_checked") is False for entry in report["rules"]), [
-        entry["id"] for entry in report["rules"] if entry.get("plan_checked")
-    ]
-
-
-def test_verify_plan_flag_checks_every_rule(run_case):
-    """显式加 --verify-plan 时，每条规则都做 EXPLAIN (FORMAT JSON) 计划校验。"""
-    proc, report = run_case("ro-plan-on", dataset="clean", extra=("--verify-plan",))
     assert all(entry.get("plan_checked") is True for entry in report["rules"]), [
         entry["id"] for entry in report["rules"] if not entry.get("plan_checked")
     ]
 
 
 def test_script_sends_no_session_statements():
-    """静态证明：脚本只发 SELECT（含 EXPLAIN 诊断），会话设置全部走连接参数。"""
+    """静态证明：脚本只发 SELECT（含执行前的 EXPLAIN），会话设置全部走连接参数。"""
     text = (ROOT / "check_sop_data_quality.py").read_text(encoding="utf-8")
     assert not re.search(r"execute\(\s*[\"']\s*(SET|SHOW)\b", text, re.I), "脚本里不应有 SET/SHOW 语句"
-    assert text.count('execute("EXPLAIN (FORMAT JSON) "') == 1, "EXPLAIN 只出现在 --verify-plan 的 verify_plan()"
-    assert "if verify_plan_only:" in text, "EXPLAIN 必须受 --verify-plan 开关控制"
+    assert text.count('execute("EXPLAIN (FORMAT JSON) "') == 1, "EXPLAIN 只在 verify_plan() 里出现"
+    assert "verify_plan(conn, body, params)" in text, "PG 规则执行前必须调用计划校验"
     assert "default_transaction_read_only=on" in text and "statement_timeout=60000" in text
+
+
+CTE_WRITE_SQL = "WITH d AS (DELETE FROM sop_step_run RETURNING id) SELECT id FROM d"
+
+
+def test_static_first_keyword_check_alone_passes_cte_write():
+    """静态首词检查只认 SELECT/WITH：CTE 写语句首词是 WITH，会被放行——这正是运行时计划校验要补的洞。"""
+    import check_sop_data_quality as checker
+
+    assert checker.first_keyword(CTE_WRITE_SQL) == "WITH"
+    assert checker.is_read_only_sql(CTE_WRITE_SQL) is True
+
+
+def test_cte_write_rule_is_rejected_at_runtime_before_execution(run_case, dsn, schema, counts):
+    """反向用例：把 WITH ... DELETE 做成规则，走产品 execute_rule() 路径，必须在执行前被计划校验拒绝。"""
+    import check_sop_data_quality as checker
+
+    run_case("ro-cte-load", dataset="clean")
+    before = counts(TARGET_TABLES)
+    rule = {
+        "id": "Q99", "name": "CTE 写语句反例", "level": "warning", "target": "sop_step_run",
+        "fix": "仅测试", "params": [], "sql": CTE_WRITE_SQL, "sql_file": "rules/Q99_test.sql",
+    }
+    with checker.connect_session(checker.parse_dsn(dsn), schema) as conn:
+        checker.enter_readonly(conn)
+        with pytest.raises(checker.ConfigError) as info:
+            checker.execute_rule(conn, rule, 20, check_readonly=True)
+        assert "ModifyTable" in str(info.value), str(info.value)
+    assert counts(TARGET_TABLES) == before, "计划校验必须先于任何执行，行数不得变化"
+
+
+def test_cte_write_is_also_blocked_by_the_readonly_transaction(run_case, dsn, schema, counts):
+    """第二层兜底：即使绕过计划校验直接执行该语句，服务端只读事务也会拒绝（无行变化）。"""
+    import check_sop_data_quality as checker
+
+    run_case("ro-cte-tx-load", dataset="clean")
+    before = counts(TARGET_TABLES)
+    with checker.connect_session(checker.parse_dsn(dsn), schema) as conn:
+        checker.enter_readonly(conn)
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            checker.execute(CTE_WRITE_SQL, conn, check_readonly=True)
+    assert counts(TARGET_TABLES) == before
 
 
 def test_non_select_rule_is_rejected_at_load_time(tmp_path, monkeypatch):
