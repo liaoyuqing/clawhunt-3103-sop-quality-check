@@ -376,8 +376,8 @@ def test_rule_sql_comes_only_from_rules_dir(tmp_path, monkeypatch):
     assert "不在 rules/ 目录内" in str(info.value)
 
 def test_rules_have_no_dialect_specific_time_expressions():
-    # PG 与 SQLite 执行同一份规则 SQL：规则里不允许出现 interval / now() 这类方言写法，
-    # 时间阈值（Q08 的 30 天）在脚本里用 Python 计算，不靠改写 SQL 文本适配方言。
+    # PG 与 SQLite 执行同一份规则 SQL：规则里不允许出现 interval / now() / julianday 这类方言写法，
+    # 时间阈值只能作为命名参数（:window / :cutoff）绑定，判定全部在 SQL 内完成。
     for path in sorted(checker.RULES_DIR.glob("Q*.sql")):
         body = "\n".join(
             line for line in path.read_text(encoding="utf-8").splitlines()
@@ -386,13 +386,38 @@ def test_rules_have_no_dialect_specific_time_expressions():
         assert "interval" not in body, path.name
         assert "now(" not in body, path.name
         assert "julianday" not in body, path.name
+    q08 = (checker.RULES_DIR / "Q08_step_duration_over_30d.sql").read_text(encoding="utf-8")
+    assert ":window" in q08 and ":cutoff" in q08
 
 
-def test_selftest_rules_executes_rule_sql_verbatim():
+def test_offline_runner_does_not_rewrite_rule_sql():
     source = (ROOT / "check_sop_data_quality.py").read_text(encoding="utf-8")
-    # 离线 runner 不得按方言替换 SQL 文本（第 18 轮删掉的 shim 回归守卫）。
+    # 离线 runner 不得按方言替换 SQL 文本，也不得在运行时生成样本（读 fixtures/offline/*.sql）。
     assert 'rule["sql"].replace(' not in source
     assert "julianday(" not in source
+    assert "def sqlite_cases" not in source
+    assert "load_offline_fixture" in source
+
+
+def test_committed_offline_fixtures_match_generator(tmp_path):
+    import hashlib
+    import subprocess
+
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "make_fixtures.py"), "--out", str(tmp_path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(ROOT),
+    )
+    assert proc.returncode == 0, proc.stderr
+    committed = ROOT / "fixtures" / "offline"
+    generated = {path.name: path.read_bytes() for path in tmp_path.glob("*.*")}
+    assert set(generated) == {path.name for path in committed.glob("*.*")}
+    for name, data in generated.items():
+        assert data == (committed / name).read_bytes(), name
+    digest = hashlib.sha256()
+    for path in sorted(committed.glob("*.*")):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(path.read_bytes())
+    assert "sha256=" + digest.hexdigest() + " files=" + str(len(generated)) in proc.stdout
 
 
 def test_q05_counts_each_pending_step_on_a_completed_instance():
@@ -413,22 +438,29 @@ def test_q05_counts_each_pending_step_on_a_completed_instance():
     conn.close()
 
 
-def test_q08_threshold_is_computed_in_python():
+def test_q08_threshold_is_a_bound_parameter_in_sql():
+    import datetime
     import sqlite3
 
     conn = sqlite3.connect(":memory:")
     conn.executescript(
-        "CREATE TABLE sop_step_run (id TEXT PRIMARY KEY, status TEXT, started_at TEXT,\n"
-        "       finished_at TEXT, deleted_at TEXT);\n"
+        "CREATE TABLE sop_step_run (id TEXT PRIMARY KEY, status TEXT, started_at INTEGER,\n"
+        "       finished_at INTEGER, deleted_at TEXT);\n"
     )
-    long_ago = checker._days_ago(40)
-    recent = checker._days_ago(3)
+    now = datetime.datetime(2026, 12, 10, 0, 0, tzinfo=datetime.timezone.utc)
+    ref = int(now.timestamp())
+    day = 86400
     conn.executemany(
         "INSERT INTO sop_step_run VALUES (?, ?, ?, ?, NULL)",
-        [("s1", "completed", long_ago, None), ("s2", "completed", recent, None)],
+        [
+            ("s1", "completed", ref - 40 * day, None),        # 未完成、已等 40 天 → 命中
+            ("s2", "completed", ref - 3 * day, None),         # 未完成、只等 3 天 → 不命中
+            ("s3", "completed", ref - 80 * day, ref - 10 * day),  # 耗时 70 天 → 命中
+            ("s4", "completed", ref - 20 * day, ref - 1 * day),   # 耗时 19 天 → 不命中
+        ],
     )
     rule = [item for item in checker.load_rules(None) if item["id"] == "Q08"][0]
-    hits, samples = checker.execute_rule(conn, rule, 20, check_readonly=False)
-    assert hits == 1, hits
-    assert samples == ["s1"], samples
+    hits, samples = checker.execute_rule(conn, rule, 20, check_readonly=False, now=now)
+    assert hits == 2, hits
+    assert samples == ["s1", "s3"], samples
     conn.close()

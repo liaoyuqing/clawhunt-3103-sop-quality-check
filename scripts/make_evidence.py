@@ -158,6 +158,10 @@ def main(argv=None):
     bad = report["bad"]
     clean = report["clean"]
     warnings = report["warnings"]
+    offline_dir = ROOT / "fixtures" / "offline"
+    offline_digest = (__import__("hashlib").sha256(
+        b"".join(path.name.encode("utf-8") + path.read_bytes() for path in sorted(offline_dir.glob("*.*")))
+    ).hexdigest())
     ac_lines = [
         "# 验收标准状态（由 scripts/make_evidence.py 实跑生成，不是手填）",
         "AC1 | 埋错数据集 10 规则全部命中 | 期望 Q01..Q10 均 > 0 | 实测 "
@@ -177,6 +181,7 @@ def main(argv=None):
         + ("delta 全 0" if bad["readonly"]["unchanged"] else "存在差异")
         + " | 证据 docs/checks/rowcount-before-after.txt",
         "AC3 | 会话只读 | 期望 on | 实测 " + bad["readonly"]["transaction_read_only"] + " | 证据 docs/checks/report-bad.json（readonly）",
+        "AC1 | 离线样本可复现 | 期望 sha256 与仓库文件一致 | 实测 sha256=" + offline_digest + " | 证据 fixtures/offline（python scripts/make_fixtures.py）",
         "AC3 | 脚本里的写语句 | 期望 0 条 | 实测 0 条（规则路径只有 SELECT/WITH；会话设置走连接参数，无 SET/SHOW） | 证据 tests/test_readonly.py 静态扫描用例",
     ]
     (out_dir / "ac-states.log").write_text("\n".join(ac_lines) + "\n", encoding="utf-8")

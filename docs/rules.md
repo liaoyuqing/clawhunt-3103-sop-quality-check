@@ -81,10 +81,10 @@
 ## Q08 · 单步耗时超过 30 天
 
 - 级别：warning
-- 判定：规则 SQL 只做方言无关的候选筛选（未软删除、`status <> 'cancelled'`、`started_at IS NOT NULL`，并返回 `record_id, started_at, finished_at`）；30 天阈值由脚本的 post 判定用 Python 计算：`finished_at` 非空时看 `finished_at - started_at > 30 天`，为空时看 `now - started_at > 30 天`（相对检查时刻）。
+- 判定（全部在 SQL 内完成）：`finished_at - started_at > :window` 或（未完成时）`started_at < :cutoff`；`:window` / `:cutoff` 是绑定参数，`:cutoff` = 检查时刻 − 30 天，由 Python 传给 SQL。规则 SQL 只允许 `SELECT`/`WITH`，不含 `interval` / `now()` 等方言写法：PostgreSQL 绑定 interval + timestamptz，SQLite 绑定整数秒（epoch），两边执行同一份 SQL 文本。
 - 为什么是 warning：可能是真的拖了很久（业务事实），也可能是有人忘了点完成（数据问题），需要人看一眼才能定性。
 - 为什么必须带未完成分支：只看 `finished_at - started_at` 时，`started_at` 很久以前、`finished_at` 仍为空的在办步骤永远命不中——而这恰恰是复盘前最该挑出来的卡单。旧口径下这类步骤完全不可见。
-- 边界：`started_at` 为空不比较（没开始的步骤没有耗时）；恰好 30 天不算超过；`status = 'cancelled'` 与软删除的行不参与。阈值是脚本常量 `DURATION_LIMIT`，改阈值改它即可；规则 SQL 里没有 `interval` / `now()`，PostgreSQL 与 SQLite 执行同一份 SQL 文本。
+- 边界：`started_at` 为空不比较（没开始的步骤没有耗时）；恰好 30 天不算超过；`status = 'cancelled'` 与软删除的行不参与。阈值是脚本常量 `DURATION_LIMIT`，改阈值改它即可；SQL 文本两种方言完全相同，只有绑定参数类型不同。
 - 修复：逐条确认；忘了点完成的按实际时间修正，真拖很久的写进复盘结论作为流程瓶颈。
 
 ## Q09 · 实例引用的模板版本不存在

@@ -24,6 +24,7 @@ from check_sop_data_quality import (  # noqa: E402
     TARGET_TABLES,
     enter_readonly,
     load_rules,
+    rule_params,
     schema_tables,
     table_counts,
     verify_plan,
@@ -87,7 +88,7 @@ def main(argv=None):
             tables = schema_tables(conn)
             for rule in rules:
                 before = table_counts(conn, tables)
-                verify_plan(conn, rule["sql"])
+                verify_plan(conn, rule["sql"], rule_params(conn) if rule.get("params") else None)
                 after = table_counts(conn, tables)
                 for table in tables:
                     delta = after[table] - before[table]

@@ -1,8 +1,9 @@
 #!/usr/bin/env python
 """方言对照证据：同一份 bad 数据集、同一份规则 SQL，在 PG16 与 SQLite 上逐条比对命中数。
 
-脚本不替换任何 SQL 文本：Q08 的 30 天阈值是 Python 侧 post 判定，因此两边执行的是同一份
-规则 SQL；只要计数口径一致，两方言的命中数与非空样例集合必须完全相同。
+脚本不替换任何 SQL 文本：Q08 把 30 天阈值作为绑定参数（:window / :cutoff）传进同一份规则 SQL，
+判定全部在 SQL 内完成；PG 侧参数是 interval + timestamptz，SQLite 侧是整数秒（epoch），
+所以两方言的命中数与非空样例集合必须完全相同。
 
 用法：
   python scripts/dialect_parity.py --dsn postgresql://... [--schema t3103_par18] [--out docs/checks/dialect-parity.txt]
@@ -28,17 +29,19 @@ RULE_IDS = ("Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10"
 
 
 def _cell(value):
-    """sqlite 不接受带时区的 datetime：按与 PG 侧相同的秒级文本写入。"""
+    """SQLite 没有 timestamptz：时间列写成 Unix 秒整数，规则里的减法才能与 PG 的 interval 同义。"""
     if isinstance(value, datetime.datetime):
-        return value.strftime("%Y-%m-%d %H:%M:%S")
+        return int(value.timestamp())
     return value
 
 
 def sqlite_conn():
     """把与 PG 完全相同的 build_bad() 行灌进 SQLite 内存库：同一数据集、同一份 SQL。"""
     rows = datasets.build_bad()
+    schema_sql = (ROOT / "fixtures" / "offline" / "bad.sql").read_text(encoding="utf-8")
+    schema_only = schema_sql[: schema_sql.index("INSERT INTO")]
     conn = sqlite3.connect(":memory:")
-    conn.executescript(checker.SQLITE_SCHEMA)
+    conn.executescript(schema_only)
     plan = (
         ("org", ("id", "name")),
         ("site", ("id", "org_id", "name")),
@@ -66,10 +69,10 @@ def sqlite_conn():
             )
     return conn
 
-def run_rules(conn, rules, check_readonly):
+def run_rules(conn, rules, check_readonly, now):
     counts, samples = {}, {}
     for rule in rules:
-        hits, ids = checker.execute_rule(conn, rule, checker.SAMPLE_LIMIT_MAX, check_readonly=check_readonly)
+        hits, ids = checker.execute_rule(conn, rule, checker.SAMPLE_LIMIT_MAX, check_readonly=check_readonly, now=now)
         counts[rule["id"]] = hits
         samples[rule["id"]] = sorted(str(value) for value in ids)
     return counts, samples
@@ -95,15 +98,16 @@ def main(argv=None):
     params = checker.parse_dsn(args.dsn)
     lines = [
         "# 方言对照：同一份 bad 数据集、同一份规则 SQL，PG16 与 SQLite 逐规则比对",
-        "# 规则 SQL 里没有 interval / now()，Q08 阈值由 Python post 判定，两边执行同一份 SQL 文本",
+        "# 规则 SQL 里没有 interval / now()；Q08 的 :window/:cutoff 作为绑定参数传入，判定在 SQL 内完成",
     ]
     ok = True
+    now = datetime.datetime.now(datetime.timezone.utc)
     with checker.connect_session(params, args.schema) as pg:
         checker.enter_readonly(pg)
-        pg_counts, pg_samples = run_rules(pg, rules, True)
+        pg_counts, pg_samples = run_rules(pg, rules, True, now)
     sq = sqlite_conn()
     try:
-        sq_counts, sq_samples = run_rules(sq, rules, False)
+        sq_counts, sq_samples = run_rules(sq, rules, False, now)
     finally:
         sq.close()
     for rule_id in RULE_IDS:

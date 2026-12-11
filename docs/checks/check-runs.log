@@ -1,7 +1,7 @@
 === dataset=bad exit=1 ===
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_ev18 can_create=yes select=ok
+[privilege] user=postgres schema=t3103_ev19 can_create=yes select=ok
 [Q01] blocker hits=3    samples=3   HIT
 [Q02] blocker hits=2    samples=2   HIT
 [Q03] warning hits=4    samples=4   HIT
@@ -21,7 +21,7 @@
 === dataset=clean exit=0 ===
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_ev18 can_create=yes select=ok
+[privilege] user=postgres schema=t3103_ev19 can_create=yes select=ok
 [Q01] blocker hits=0    samples=0   ok 
 [Q02] blocker hits=0    samples=0   ok 
 [Q03] warning hits=0    samples=0   ok 
@@ -41,7 +41,7 @@
 === dataset=warnings exit=0 ===
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_ev18 can_create=yes select=ok
+[privilege] user=postgres schema=t3103_ev19 can_create=yes select=ok
 [Q01] blocker hits=0    samples=0   ok 
 [Q02] blocker hits=0    samples=0   ok 
 [Q03] warning hits=2    samples=2   HIT

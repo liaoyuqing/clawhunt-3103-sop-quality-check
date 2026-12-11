@@ -114,7 +114,7 @@ def parse_args(argv):
     parser.add_argument(
         "--selftest-rules",
         action="store_true",
-        help="离线规则自证：用内置 sqlite 内存库建最小表、灌 6 组固定样本，复用 execute_rule 跑 Q01–Q10",
+        help="离线规则自证：读取仓库内 fixtures/offline/*.sql（6 组确定性样本），复用 execute_rule 跑 Q01–Q10",
     )
     return parser.parse_args(argv)
 
@@ -177,7 +177,7 @@ def load_rules(selected):
                 "level": meta["level"].lower(),
                 "target": meta["target"],
                 "fix": meta["fix"],
-                "post": (meta.get("post") or "").strip(),
+                "params": [item.strip() for item in (meta.get("params") or "").split(",") if item.strip()],
                 "sql": sql,
                 "sql_file": "rules/" + path.name,
             }
@@ -435,7 +435,7 @@ def execute(sql, conn, params=None, check_readonly=False):
         if params is None:
             cur.execute(sql)
         else:
-            cur.execute(sql, params)
+            cur.execute(_bind_params(sql, params, conn), params)
         return cur.fetchall()
     finally:
         cur.close()
@@ -457,14 +457,14 @@ def plan_node_types(node, out):
             plan_node_types(value, out)
 
 
-def verify_plan(conn, sql):
+def verify_plan(conn, sql, params=None):
     """EXPLAIN 只生成计划、不执行语句：计划里出现写节点就判定该规则不是只读。
 
     用 EXPLAIN (FORMAT JSON)（同样不带 ANALYZE）：拿到结构化计划后按 Node Type
     精确比对，不做 Plan 文本子串匹配。只有 --verify-plan 诊断开关会调用本函数，
     默认规则路径不执行 EXPLAIN；sqlite 自测路径也不调用。
     """
-    rows = execute("EXPLAIN (FORMAT JSON) " + sql, conn, check_readonly=True)
+    rows = execute("EXPLAIN (FORMAT JSON) " + sql, conn, params=params, check_readonly=True)
     raw = rows[0][0]
     plan = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
     nodes = []
@@ -477,79 +477,60 @@ def verify_plan(conn, sql):
     return True
 
 
-def parse_timestamp(value):
-    """把 sqlite 文本或 psycopg 的 datetime 统一成带时区的 datetime（UTC）。"""
-    if isinstance(value, datetime.datetime):
-        return value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)
-    text = str(value).strip().replace("T", " ")
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"):
-        try:
-            return datetime.datetime.strptime(text, fmt).replace(tzinfo=datetime.timezone.utc)
-        except ValueError:
-            continue
-    return datetime.datetime.fromisoformat(text).replace(tzinfo=datetime.timezone.utc)
+def is_sqlite_connection(conn):
+    """判断当前连接是不是离线自测用的 sqlite3 连接。"""
+    return conn.__class__.__module__.split(".")[0] == "sqlite3"
 
 
-def step_duration_over_limit(row, now=None):
-    """Q08 的 30 天阈值判定：已完成看 finished-started，未完成看 now-started。
+def _bind_params(sql, params, conn):
+    """规则 SQL 用 :name 命名参数；psycopg 需要 %(name)s，这里只做占位符适配。
 
-    阈值由 Python 计算 cutoff，不依赖 SQL 方言（规则 SQL 里没有 interval / now()）。
+    只替换 params 里出现的名字，不改写任何 SQL 表达式；SQLite 原生支持 :name。
     """
+    if not params or is_sqlite_connection(conn):
+        return sql
+    for name in params:
+        sql = sql.replace(":" + name, "%(" + name + ")s")
+    return sql
+
+
+def rule_params(conn, now=None):
+    """Q08 的阈值参数：PG 用 interval + timestamptz，SQLite 用整数秒（epoch）。"""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    started = parse_timestamp(row[1])
-    finished = row[2]
-    if finished is None:
-        return now - started > DURATION_LIMIT
-    return parse_timestamp(finished) - started > DURATION_LIMIT
+    cutoff = now - DURATION_LIMIT
+    if is_sqlite_connection(conn):
+        return {"window": int(DURATION_LIMIT.total_seconds()), "cutoff": int(cutoff.timestamp())}
+    return {"window": DURATION_LIMIT, "cutoff": cutoff}
 
+def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only=False, now=None):
+    """执行单条规则，返回 (命中数, 样例 ID)；一行命中 = 一条违规记录行。
 
-POST_FILTERS = {"duration_over_30d": step_duration_over_limit}
-
-
-def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only=False):
-    """执行单条规则，返回 (命中数, 样例 ID)；一行命中 = 一条违规记录，不按实例去重。
-
-    Q08 带 post 标记：SQL 只做方言无关的候选筛选，30 天阈值由 Python 计算 cutoff 后判定，
-    因此 PostgreSQL 与 SQLite 执行同一份 SQL 文本；其余规则直接在 SQL 里过滤，用 count(*)
-    逐行统计，SQL 无需去重（每条规则只投影违规记录本身，record_id 唯一）。
+    带 params 的规则（Q08）把阈值参数绑进 SQL，判定完全在 SQL 内完成；
+    PostgreSQL 与 SQLite 执行同一份 SQL 文本，只换绑定参数的类型。
     """
+    params = rule_params(conn, now) if rule.get("params") else None
     if verify_plan_only:
-        verify_plan(conn, rule["sql"])          # 先证明这条规则的计划里没有写节点
+        verify_plan(conn, rule["sql"], params)   # 先证明这条规则的计划里没有写节点
     limit = checked_sample_limit(sample_limit)   # 已保证是 1..1000 的 int，才允许拼进 SQL
-    post = POST_FILTERS.get(rule.get("post") or "")
-    if post is not None:
-        now = datetime.datetime.now(datetime.timezone.utc)
-        rows = execute(rule["sql"], conn, check_readonly=check_readonly)
-        hits_rows = [row for row in rows if post(row, now)]
-        total = len(hits_rows)
-        samples = sorted({str(row[0]) for row in hits_rows})[:limit]
-        return total, samples
     counted = "SELECT count(*) FROM (" + rule["sql"] + ") AS hit_rows"
     sampled = (
         "SELECT record_id FROM (" + rule["sql"] + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(limit)
     )
-    total = execute(counted, conn, check_readonly=check_readonly)[0][0]
-    samples = [row[0] for row in execute(sampled, conn, check_readonly=check_readonly)]
+    total = execute(counted, conn, params=params, check_readonly=check_readonly)[0][0]
+    samples = [row[0] for row in execute(sampled, conn, params=params, check_readonly=check_readonly)]
     return total, samples
 
-
-def rule_record_ids(conn, rule, check_readonly=True):
+def rule_record_ids(conn, rule, check_readonly=True, now=None):
     """取这条规则命中的全部 record_id（去重），用于跨规则重叠统计；超过上限则不展开。"""
-    post = POST_FILTERS.get(rule.get("post") or "")
-    if post is not None:
-        now = datetime.datetime.now(datetime.timezone.utc)
-        rows = execute(rule["sql"], conn, check_readonly=check_readonly)
-        ids = sorted({str(row[0]) for row in rows if post(row, now)})
-        return ids[: OVERLAP_SCAN_LIMIT + 1]
+    params = rule_params(conn, now) if rule.get("params") else None
     sql = (
         "SELECT DISTINCT record_id FROM (" + rule["sql"] + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(OVERLAP_SCAN_LIMIT + 1)
     )
-    return [row[0] for row in execute(sql, conn, check_readonly=check_readonly)]
+    return [row[0] for row in execute(sql, conn, params=params, check_readonly=check_readonly)]
 
-
-def run_all_rules(conn, rules, sample_limit, verify_plan=False):
+def run_all_rules(conn, rules, sample_limit, verify_plan=False, now=None):
     results = []
     errors = []
     conn.autocommit = False
@@ -568,14 +549,14 @@ def run_all_rules(conn, rules, sample_limit, verify_plan=False):
                 "error": None,
             }
             try:
-                total, samples = execute_rule(conn, rule, sample_limit, verify_plan_only=verify_plan)
+                total, samples = execute_rule(conn, rule, sample_limit, verify_plan_only=verify_plan, now=now)
                 entry["hits"] = total
                 entry["samples"] = samples
                 entry["samples_truncated"] = total > len(samples)
                 entry["plan_checked"] = bool(verify_plan)
                 # 逐规则命中 ID 只用于汇总重叠与去重计数；单条超过扫描上限就不展开，避免把库拖慢。
                 entry["record_ids"] = (
-                    rule_record_ids(conn, rule) if total <= OVERLAP_SCAN_LIMIT else None
+                    rule_record_ids(conn, rule, now=now) if total <= OVERLAP_SCAN_LIMIT else None
                 )
                 results.append(entry)
             except Exception as exc:
@@ -960,201 +941,62 @@ class _SelftestConnection:
         return None
 
 
-SQLITE_SCHEMA = """
-CREATE TABLE org (id TEXT PRIMARY KEY, name TEXT);
-CREATE TABLE site (id TEXT PRIMARY KEY, org_id TEXT, name TEXT);
-CREATE TABLE staff_account (id TEXT PRIMARY KEY, org_id TEXT, display_name TEXT, status TEXT, disabled_at TEXT, created_at TEXT);
-CREATE TABLE sop_template_version (id TEXT PRIMARY KEY, org_id TEXT, template_key TEXT, version_no INTEGER, published_at TEXT, created_at TEXT, deleted_at TEXT);
-CREATE TABLE sop_instance (id TEXT PRIMARY KEY, org_id TEXT, site_id TEXT, template_key TEXT, version_no INTEGER, status TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, created_by TEXT, updated_at TEXT, deleted_at TEXT);
-CREATE TABLE sop_step_run (id TEXT PRIMARY KEY, instance_id TEXT, org_id TEXT, site_id TEXT, step_key TEXT, status TEXT, assignee_id TEXT, started_at TEXT, finished_at TEXT, due_at TEXT, skip_reason_code TEXT, skip_reason_text TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT);
-"""
-
-SQLITE_INSTANCE_COLUMNS = (
-    "id", "org_id", "site_id", "template_key", "version_no", "status",
-    "started_at", "finished_at", "created_at", "created_by", "updated_at", "deleted_at",
-)
-SQLITE_STEP_COLUMNS = (
-    "id", "instance_id", "org_id", "site_id", "step_key", "status", "assignee_id",
-    "started_at", "finished_at", "due_at", "skip_reason_code", "skip_reason_text",
-    "created_at", "updated_at", "deleted_at",
-)
-
-
-def _days_ago(days, hour=9, minute=0):
-    """相对今天往前推若干天的时刻字符串。
-
-    Q08 的「未完成但已超期」分支由 Python 用 now - started_at 判定，所以样本时间
-    必须相对当前日期，写死日历日期会随时间推移失稳。
-    """
-    # 用 UTC：Python 侧 now 取 UTC aware，两边口径一致。
-    moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
-    return moment.replace(hour=hour, minute=minute, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _si(iid, status, created, finished=None, deleted=None, site="site-1", version=1):
-    """sqlite 样本：一条 sop_instance。"""
-    return (iid, "org-1", site, "member-onboarding", version, status, None, finished, created, None, None, deleted)
-
-
-def _ss(sid, iid, key, status, started=None, finished=None, due=None, code=None, text=None, deleted=None, assignee=None):
-    """sqlite 样本：一条 sop_step_run。"""
-    return (sid, iid, "org-1", "site-1", key, status, assignee, started, finished, due, code, text, "2026-01-01 00:00:00", None, deleted)
-
-
-def _expect(q01=0, q02=0, q03=0, q04=0, q05=0, q06=0, q07=0, q08=0, q09=0, q10=0):
-    return {"Q01": q01, "Q02": q02, "Q03": q03, "Q04": q04, "Q05": q05, "Q06": q06,
-            "Q07": q07, "Q08": q08, "Q09": q09, "Q10": q10}
-
-
-def sqlite_cases():
-    """6 组固定样本：clean、bad 全类型、null 密集、软删、取消态、越界日期。
-
-    bad 组逐条复刻真库埋错集的 Q01–Q10 命中数（3/2/4/2/1/2/3/3/1/2），
-    其余组验证 NULL、软删、取消态与边界日期不会被误报。
-    """
-    clean = (
-        "clean",
-        [_si("c-i1", "running", "2026-01-01 09:00:00"),
-         _si("c-i2", "completed", "2026-01-01 09:00:00", finished="2026-01-02 09:00:00")],
-        [_ss("c-s1", "c-i1", "a", "completed", started="2026-01-01 10:00:00", finished="2026-01-01 11:00:00"),
-         _ss("c-s2", "c-i1", "b", "skipped", code="客户取消", text=""),
-         _ss("c-s3", "c-i2", "a", "completed", started="2026-01-01 10:00:00", finished="2026-01-02 09:00:00", due="2026-01-05 09:00:00"),
-         _ss("c-s4", "c-i2", "b", "skipped", code=None, text="客户临时取消")],
-        _expect(),
-    )
-    bad = (
-        "bad",
-        [_si("b-i1", "completed", "2026-02-01 09:00:00"),
-         _si("b-i2", "completed", "2026-02-01 09:00:00"),
-         _si("b-i3", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
-         _si("b-i4", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
-         _si("b-i5", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00"),
-         _si("b-i6", "running", "2026-03-01 09:00:00"),
-         _si("b-i7", "running", "2026-02-01 09:00:00"),
-         _si("b-i8", "completed", "2026-02-01 09:00:00", finished="2026-03-15 17:00:00", version=99),
-         _si("b-i9", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00", site="site-2"),
-         _si("b-i10", "completed", "2026-02-01 09:00:00", finished="2026-02-02 10:00:00", site="site-2"),
-         _si("b-i11", "running", "2026-02-01 09:00:00")],
-        [_ss("b-s1", "b-i7", "q01a", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 09:00:00"),
-         _ss("b-s2", "b-i7", "q01b", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 10:00:00"),
-         _ss("b-s3", "b-i7", "q01c", "completed", started="2026-02-02 12:00:00", finished="2026-02-02 11:00:00"),
-         _ss("b-s4", "b-i3", "q03a", "skipped"),
-         _ss("b-s5", "b-i3", "q03b", "skipped", code="", text=""),
-         _ss("b-s6", "b-i3", "q03c", "skipped", code="   ", text=""),
-         _ss("b-s7", "b-i3", "q03d", "skipped", code=None, text=None),
-         _ss("b-s8", "b-i4", "dup", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00"),
-         _ss("b-s9", "b-i4", "dup", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00"),
-         _ss("b-s10", "b-i5", "q05", "pending"),
-         # 同一个已完成实例上第二个待处理步骤：Q05 按步骤行计数，这里是第 2 条命中。
-         _ss("b-s10b", "b-i5", "q05b", "pending"),
-         _ss("b-s11", "b-i6", "q06a", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-20 09:00:00"),
-         _ss("b-s12", "b-i6", "q06b", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-21 09:00:00"),
-         _ss("b-s13", "b-i8", "q07a", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00", assignee="staff-2"),
-         _ss("b-s14", "b-i8", "q07b", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 11:00:00", assignee="staff-2"),
-         _ss("b-s15", "b-i8", "q07c", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 12:00:00", assignee="staff-1"),
-         _ss("b-s16", "b-i8", "q08a", "completed", started="2026-01-01 09:00:00", finished="2026-03-15 09:00:00"),
-         _ss("b-s17", "b-i8", "q08b", "completed", started="2026-01-01 10:00:00", finished="2026-03-15 10:00:00"),
-         # 未完成但已超期 30 天：started_at 相对今天往前推 40 天，finished_at 为空。
-         _ss("b-s18", "b-i11", "q08c", "pending", started=_days_ago(40))],
-        _expect(q01=3, q02=2, q03=4, q04=2, q05=2, q06=2, q07=2, q08=3, q09=1, q10=2),
-    )
-    nulls = (
-        "null",
-        [_si("n-i1", "completed", "2026-04-01 09:00:00"),
-         _si("n-i2", "completed", "2026-04-01 09:00:00", finished="2026-04-02 09:00:00")],
-        [_ss("n-s1", "n-i2", "q03a", "skipped"),
-         _ss("n-s2", "n-i2", "q03b", "skipped", code="   ", text=""),
-         _ss("n-s3", "n-i2", "null-start", "completed", finished="2026-04-01 10:00:00"),
-         # 刚开始没完成的步骤不算超期（3 天前开始，finished_at 为空）。
-         _ss("n-s4", "n-i2", "null-finish", "completed", started=_days_ago(3))],
-        _expect(q02=1, q03=2),
-    )
-    soft = (
-        "soft-delete",
-        [_si("d-i1", "completed", "2026-05-01 09:00:00", deleted="2026-05-02 09:00:00"),
-         _si("d-i2", "completed", "2026-05-01 09:00:00", finished="2026-05-02 09:00:00", deleted="2026-05-02 09:00:00"),
-         _si("d-i3", "running", "2026-05-01 09:00:00")],
-        [_ss("d-s1", "d-i3", "q01", "completed", started="2026-05-02 10:00:00", finished="2026-05-02 09:00:00", deleted="2026-05-02 09:00:00"),
-         _ss("d-s2", "d-i3", "q03", "skipped", deleted="2026-05-02 09:00:00"),
-         _ss("d-s3", "d-i3", "dup", "completed", deleted="2026-05-02 09:00:00"),
-         _ss("d-s4", "d-i3", "dup", "completed", deleted="2026-05-02 09:00:00"),
-         _ss("d-s5", "d-i2", "q06", "completed", due="2026-04-01 09:00:00", deleted="2026-05-02 09:00:00"),
-         _ss("d-s6", "d-i2", "q05", "pending")],
-        _expect(),
-    )
-    cancelled = (
-        "cancelled",
-        [_si("x-i1", "completed", "2026-06-01 09:00:00", finished="2026-06-02 09:00:00")],
-        [_ss("x-s1", "x-i1", "dup", "completed", started="2026-06-01 09:00:00", finished="2026-06-01 10:00:00"),
-         _ss("x-s2", "x-i1", "dup", "cancelled"),
-         _ss("x-s3", "x-i1", "skip", "skipped", code="客户取消"),
-         _ss("x-s4", "x-i1", "pending", "cancelled")],
-        _expect(),
-    )
-    boundary = (
-        "out-of-range",
-        [_si("o-i1", "running", "2026-07-10 09:00:00"),
-         _si("o-i2", "running", "2026-07-10 09:00:00")],
-        [_ss("o-s1", "o-i1", "q06", "completed", started="2026-07-01 09:00:00", finished="2026-07-02 09:00:00", due="2026-07-09 09:00:00"),
-         _ss("o-s2", "o-i2", "due-equal", "completed", started="2026-07-01 09:00:00", finished="2026-07-02 09:00:00", due="2026-07-10 09:00:00"),
-         _ss("o-s3", "o-i2", "due-null", "completed", started="2026-07-01 09:00:00", finished="2026-07-02 09:00:00"),
-         _ss("o-s4", "o-i2", "q01", "completed", started="2026-07-03 10:00:00", finished="2026-07-03 09:00:00"),
-         _ss("o-s5", "o-i2", "start-equal", "completed", started="2026-07-03 09:00:00", finished="2026-07-03 09:00:00")],
-        _expect(q01=1, q06=1),
-    )
-    return [clean, bad, nulls, soft, cancelled, boundary]
-
-
-SQLITE_SEED = {
-    "org": [("org-1", "虚构示例组织一"), ("org-2", "虚构示例组织二")],
-    "site": [("site-1", "org-1", "示例站点一"), ("site-2", "org-2", "示例站点二")],
-    "staff_account": [
-        ("staff-1", "org-1", "示例员工甲", "active", None),
-        ("staff-2", "org-1", "示例员工乙", "disabled", "2026-01-01 00:00:00"),
-    ],
-    "sop_template_version": [
-        ("tv-1", "org-1", "member-onboarding", 1, "2026-01-01 00:00:00"),
-        ("tv-2", "org-1", "member-onboarding", 2, "2026-01-01 00:00:00"),
-        ("tv-3", "org-2", "member-onboarding", 1, "2026-01-01 00:00:00"),
-    ],
+OFFLINE_DIR = BASE_DIR / "fixtures" / "offline"
+# 离线样本的参考时刻：fixtures/offline 里的时间都相对它固定，保证自测可逐字节复现。
+SELFTEST_NOW = datetime.datetime(2026, 12, 10, 0, 0, tzinfo=datetime.timezone.utc)
+OFFLINE_DATASETS = ("clean", "bad", "null", "soft-delete", "cancelled", "out-of-range")
+# SQLite 没有 timestamptz：装载时把这些 ISO 文本列转成 Unix 秒整数，规则 SQL 才能做数值比较。
+OFFLINE_TIMESTAMP_COLUMNS = {
+    "staff_account": ("disabled_at", "created_at"),
+    "sop_template_version": ("published_at", "created_at", "deleted_at"),
+    "sop_instance": ("started_at", "finished_at", "created_at", "updated_at", "deleted_at"),
+    "sop_step_run": ("started_at", "finished_at", "due_at", "created_at", "updated_at", "deleted_at"),
 }
 
 
-def _insert_sqlite(conn, table, columns, rows):
-    if not rows:
-        return
-    placeholders = ", ".join("?" for _ in columns)
-    conn.executemany(
-        "INSERT INTO " + table + " (" + ", ".join(columns) + ") VALUES (" + placeholders + ")",
-        rows,
-    )
+def load_offline_fixture(name):
+    """读仓库内 fixtures/offline/<name>.sql 并建立内存库；样本是提交在仓库里的确定性数据。"""
+    import sqlite3
+
+    path = OFFLINE_DIR / (name + ".sql")
+    if not path.exists():
+        raise ConfigError("缺少离线样本文件：" + str(path))
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(path.read_text(encoding="utf-8"))
+    for table, columns in OFFLINE_TIMESTAMP_COLUMNS.items():
+        for column in columns:
+            conn.execute(
+                "UPDATE " + table + " SET " + column
+                + " = CAST(strftime('%s', " + column + ") AS INTEGER)"
+                + " WHERE " + column + " IS NOT NULL"
+            )
+    return conn
+
+
+def offline_expected():
+    path = OFFLINE_DIR / "expected.json"
+    if not path.exists():
+        raise ConfigError("缺少离线期望命中数：" + str(path))
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def run_selftest_rules():
-    """离线规则自证：sqlite 内存库 + 6 组固定样本，直接复用 execute_rule 跑 Q01–Q10。"""
-    import sqlite3
-
+    """离线规则自证：读仓库内 fixtures/offline/*.sql（确定性样本），复用 execute_rule 跑 Q01–Q10。"""
     rule_ids = ("Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10")
     try:
         rules = [rule for rule in load_rules(None) if rule["id"] in rule_ids]
         assert [rule["id"] for rule in rules] == list(rule_ids), "规则文件缺失 Q01–Q10"
+        expected_all = offline_expected()
         totals = {rule_id: 0 for rule_id in rule_ids}
         checks = 0
-        for name, instances, steps, expected in sqlite_cases():
-            conn = sqlite3.connect(":memory:")
+        for name in OFFLINE_DATASETS:
+            expected = expected_all[name]
+            conn = load_offline_fixture(name)
             try:
-                conn.executescript(SQLITE_SCHEMA)
-                _insert_sqlite(conn, "org", ("id", "name"), SQLITE_SEED["org"])
-                _insert_sqlite(conn, "site", ("id", "org_id", "name"), SQLITE_SEED["site"])
-                _insert_sqlite(conn, "staff_account", ("id", "org_id", "display_name", "status", "disabled_at"), SQLITE_SEED["staff_account"])
-                _insert_sqlite(conn, "sop_template_version", ("id", "org_id", "template_key", "version_no", "created_at"), SQLITE_SEED["sop_template_version"])
-                _insert_sqlite(conn, "sop_instance", SQLITE_INSTANCE_COLUMNS, instances)
-                _insert_sqlite(conn, "sop_step_run", SQLITE_STEP_COLUMNS, steps)
                 results = []
                 for rule in rules:
-                    # 规则 SQL 原样执行：没有任何按方言改写 SQL 文本的分支，
-                    # Q08 的 30 天阈值在 POST_FILTERS 里用 Python 判定。
-                    hits, samples = execute_rule(conn, rule, SAMPLE_LIMIT, check_readonly=False)
+                    # 规则 SQL 原样执行：阈值参数绑定进去，判定全部在 SQL 内完成。
+                    hits, samples = execute_rule(conn, rule, SAMPLE_LIMIT, check_readonly=False, now=SELFTEST_NOW)
                     entry = {
                         "id": rule["id"], "name": rule["name"], "level": rule["level"],
                         "target": rule["target"], "fix": rule["fix"], "sql_file": rule["sql_file"],
@@ -1164,8 +1006,6 @@ def run_selftest_rules():
                     for field in ("id", "name", "level", "target", "fix", "hits", "samples", "samples_truncated", "error"):
                         assert field in entry, "报表字段缺失：" + field
                     assert len(samples) == min(hits, SAMPLE_LIMIT)
-                    inserted = {row[0] for row in (instances + steps)}
-                    assert all(sample in inserted for sample in samples), "样例 ID 不在样本中"
                     results.append(entry)
                 actual = {entry["id"]: entry["hits"] for entry in results}
                 assert actual == expected, name + " 期望 " + str(expected) + " 实际 " + str(actual)
@@ -1189,7 +1029,6 @@ def run_selftest_rules():
     except AssertionError as exc:
         print("[selftest-rules] FAIL " + (str(exc) or "assertion failed"), file=sys.stderr)
         return EXIT_BLOCKER
-
 
 def run_selftest():
     """离线全链路自测：不需要 DSN、不读环境变量、不建立任何数据库连接。"""

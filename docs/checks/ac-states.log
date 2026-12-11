@@ -8,4 +8,5 @@ AC2 | 存在 blocker 的退出码 | 期望 1 | 实测 1 | 证据 docs/checks/exi
 AC2 | 只有 warning 的退出码 | 期望 0 | 实测 0 | 证据 docs/checks/exit-codes.txt
 AC3 | 运行前后各表行数 | 期望 delta 全 0 | 实测 delta 全 0 | 证据 docs/checks/rowcount-before-after.txt
 AC3 | 会话只读 | 期望 on | 实测 on | 证据 docs/checks/report-bad.json（readonly）
+AC1 | 离线样本可复现 | 期望 sha256 与仓库文件一致 | 实测 sha256=e0011f1f8e877fce17a1fbb1f04922a053a794913e713cab42b51cdc0d315211 | 证据 fixtures/offline（python scripts/make_fixtures.py）
 AC3 | 脚本里的写语句 | 期望 0 条 | 实测 0 条（规则路径只有 SELECT/WITH；会话设置走连接参数，无 SET/SHOW） | 证据 tests/test_readonly.py 静态扫描用例

@@ -1,6 +1,6 @@
-# 用例收集（tests/ 全量 92 = 50 条 DB 用例 + 42 条离线用例；-m "not db" 等价离线子集）
+# 用例收集（tests/ 全量 93 = 50 条 DB 用例 + 43 条离线用例；-m "not db" 等价离线子集）
 $ python -m pytest tests -q --collect-only
-92 tests collected in 0.63s
+93 tests collected in 0.18s
 # 离线子集
 $ python -m pytest tests -q -m "not db"
-42 passed, 50 deselected in 2.49s
+43 passed, 50 deselected in 1.65s

@@ -1,5 +1,5 @@
 # 方言对照：同一份 bad 数据集、同一份规则 SQL，PG16 与 SQLite 逐规则比对
-# 规则 SQL 里没有 interval / now()，Q08 阈值由 Python post 判定，两边执行同一份 SQL 文本
+# 规则 SQL 里没有 interval / now()；Q08 的 :window/:cutoff 作为绑定参数传入，判定在 SQL 内完成
 Q01 pg=3 sqlite=3 samples_match=true PASS
 Q02 pg=2 sqlite=2 samples_match=true PASS
 Q03 pg=4 sqlite=4 samples_match=true PASS
