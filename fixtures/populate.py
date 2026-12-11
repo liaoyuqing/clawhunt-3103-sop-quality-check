@@ -35,7 +35,7 @@ def run(dataset, argv=None):
     if not dsn:
         print("[config] 缺少连接串：请设置环境变量 SOP_DB_DSN 或传 --dsn", file=sys.stderr)
         return 2
-    # SET search_path 不接受参数占位符，只能拼标识符，所以先按白名单校验 schema 名：
+    # search_path 作为连接参数传入，不接受参数占位符，只能拼标识符，所以先按白名单校验 schema 名：
     # 只允许 ^[A-Za-z_][A-Za-z0-9_]*$（最长 63 字符），不合法直接退出码 2，不连库。
     try:
         checked_schema_name(args.schema)

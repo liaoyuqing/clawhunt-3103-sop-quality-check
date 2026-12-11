@@ -46,9 +46,9 @@ def test_join_duplicates_collapse_to_one_record(run_case, dsn, schema):
         ),
         "sql_file": "rules/selftest",
     }
-    with psycopg.connect(dsn, autocommit=True, connect_timeout=20) as conn:
-        conn.execute("SET search_path TO " + quote_ident(schema))
-        checker.enter_readonly(conn)          # 与主流程一致：查询前进入只读事务
+    options = "-c search_path=" + quote_ident(schema) + " -c default_transaction_read_only=on"
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=20, options=options) as conn:
+        checker.enter_readonly(conn)          # 与主流程一致：只断言只读，不发 SET
         raw = conn.execute("SELECT count(*) FROM sop_step_run").fetchone()[0]
         hits, samples = checker.execute_rule(conn, rule, 20)
         amplified = conn.execute(

@@ -1,4 +1,5 @@
-# EXPLAIN (FORMAT JSON) 只生成查询计划、不执行语句：按 Node Type 校验无写节点，下面每张表在计划前后行数必须一致。
+# 诊断开关 --verify-plan 的独立证据：EXPLAIN (FORMAT JSON) 只生成查询计划、不执行语句，
+# 按 Node Type 校验无写节点，下面每张表在计划前后行数必须一致；默认规则路径不执行 EXPLAIN。
 # 生成方式：python scripts/plan_check.py --schema <一次性 schema>
 
 rule	table	before	after	delta

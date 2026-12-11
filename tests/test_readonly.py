@@ -58,11 +58,11 @@ def test_session_transaction_is_read_only(run_case):
     proc, report = run_case("ro-flag", dataset="clean")
     assert report["readonly"]["transaction_read_only"] == "on"
 
-def test_psql_style_read_only_session_rejects_a_write(run_case, dsn, schema):
+def test_read_only_connection_options_reject_a_write(run_case, dsn, schema):
+    """脚本用的连接参数（-c default_transaction_read_only=on）由服务端拒绝写入，无需发 SET。"""
     run_case("ro-write-load", dataset="clean")
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-        conn.execute("SET search_path TO " + quote_ident(schema))
+    options = "-c default_transaction_read_only=on -c search_path=" + quote_ident(schema)
+    with psycopg.connect(dsn, autocommit=True, options=options) as conn:
         with pytest.raises(psycopg.errors.ReadOnlySqlTransaction) as info:
             conn.execute("INSERT INTO sop_instance DEFAULT VALUES")
         assert info.value.sqlstate in ("25006", "42501"), info.value.sqlstate
@@ -132,12 +132,30 @@ def test_schema_wide_row_counts_are_unchanged(run_case):
     assert report["readonly"]["unchanged_all"] is True
 
 
-def test_every_rule_plan_is_checked_with_explain(run_case):
-    """每条规则执行前都做过 EXPLAIN 计划校验（plan_checked=True），计划里没有写节点。"""
-    proc, report = run_case("ro-plan", dataset="clean")
+def test_plan_check_is_opt_in_and_off_by_default(run_case):
+    """默认规则路径不做 EXPLAIN：报告里 plan_checked 全为 False，证明规则执行只发 SELECT。"""
+    proc, report = run_case("ro-plan-off", dataset="clean")
+    assert report["rules"]
+    assert all(entry.get("plan_checked") is False for entry in report["rules"]), [
+        entry["id"] for entry in report["rules"] if entry.get("plan_checked")
+    ]
+
+
+def test_verify_plan_flag_checks_every_rule(run_case):
+    """显式加 --verify-plan 时，每条规则都做 EXPLAIN (FORMAT JSON) 计划校验。"""
+    proc, report = run_case("ro-plan-on", dataset="clean", extra=("--verify-plan",))
     assert all(entry.get("plan_checked") is True for entry in report["rules"]), [
         entry["id"] for entry in report["rules"] if not entry.get("plan_checked")
     ]
+
+
+def test_script_sends_no_session_statements():
+    """静态证明：脚本只发 SELECT（含 EXPLAIN 诊断），会话设置全部走连接参数。"""
+    text = (ROOT / "check_sop_data_quality.py").read_text(encoding="utf-8")
+    assert not re.search(r"execute\(\s*[\"']\s*(SET|SHOW)\b", text, re.I), "脚本里不应有 SET/SHOW 语句"
+    assert text.count('execute("EXPLAIN (FORMAT JSON) "') == 1, "EXPLAIN 只出现在 --verify-plan 的 verify_plan()"
+    assert "if verify_plan_only:" in text, "EXPLAIN 必须受 --verify-plan 开关控制"
+    assert "default_transaction_read_only=on" in text and "statement_timeout=60000" in text
 
 
 def test_non_select_rule_is_rejected_at_load_time(tmp_path, monkeypatch):

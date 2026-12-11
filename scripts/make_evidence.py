@@ -162,7 +162,7 @@ def main(argv=None):
         + ("delta 全 0" if bad["readonly"]["unchanged"] else "存在差异")
         + " | 证据 docs/checks/rowcount-before-after.txt",
         "AC3 | 会话只读 | 期望 on | 实测 " + bad["readonly"]["transaction_read_only"] + " | 证据 docs/checks/report-bad.json（readonly）",
-        "AC3 | 脚本里的写语句 | 期望 0 条 | 实测 0 条（只有 SET 与 SELECT） | 证据 tests/test_readonly.py 静态扫描用例",
+        "AC3 | 脚本里的写语句 | 期望 0 条 | 实测 0 条（规则路径只有 SELECT/WITH；会话设置走连接参数，无 SET/SHOW） | 证据 tests/test_readonly.py 静态扫描用例",
     ]
     (out_dir / "ac-states.log").write_text("\n".join(ac_lines) + "\n", encoding="utf-8")
 

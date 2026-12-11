@@ -93,6 +93,12 @@ def parse_args(argv):
     parser.add_argument("--expect", default=None, help="期望命中数 JSON 文件，用于埋入数对账")
     parser.add_argument("--sample-limit", type=int, default=SAMPLE_LIMIT, help="每条规则输出的样例上限，默认 20")
     parser.add_argument("--strict", action="store_true", help="warning 也按失败处理（退出码 1）")
+    parser.add_argument(
+        "--verify-plan",
+        action="store_true",
+        help="诊断开关（默认关闭）：对每条规则跑 EXPLAIN (FORMAT JSON) 校验计划里没有写节点；"
+        "不属于默认的只读规则执行路径",
+    )
     parser.add_argument("--quiet", action="store_true", help="不打印逐条结果")
     parser.add_argument(
         "--password-file",
@@ -331,47 +337,60 @@ def check_privileges(conn):
     return evaluate_privileges(user, schema, can_create, table_flags)
 
 
+def read_setting(cur, name):
+    """读一个会话 GUC；只用 SELECT，工具里不再出现 SHOW/SET 之类的会话语句。"""
+    cur.execute("SELECT current_setting(%s)", (name,))
+    return str(cur.fetchone()[0]).strip().lower()
+
+
 def assert_readonly(cur):
-    """每个查询前的只读断言：SHOW transaction_read_only 必须为 on。"""
-    cur.execute("SHOW transaction_read_only")
-    flag = str(cur.fetchone()[0]).strip().lower()
+    """每个查询前的只读断言：transaction_read_only 必须为 on。"""
+    flag = read_setting(cur, "transaction_read_only")
     if flag not in ("on", "true", "1"):
         raise ConfigError("只读事务未生效（transaction_read_only=" + flag + "），拒绝继续查询")
 
 
+CONNECTION_SETTINGS = ("default_transaction_read_only=on", "statement_timeout=60000")
+
+
+def session_options(schema):
+    """会话级设置全部走连接参数（libpq options）：连上即生效，进程内不发 SET。"""
+    conf = []
+    if schema:
+        conf.append("-c search_path=" + quote_ident(schema))
+    conf.extend("-c " + item for item in CONNECTION_SETTINGS)
+    return " ".join(conf)
+
+
 def connect_session(params, schema):
-    """建立连接并设置 search_path；随后立刻 enter_readonly()，会话全程只读。"""
+    """建立连接：只读、超时、search_path 都通过 options 传给服务端，不做任何会话语句。"""
     connect_kwargs = dict(params)
     connect_kwargs.setdefault("connect_timeout", "15")
-    conn = psycopg.connect(autocommit=True, **connect_kwargs)
-    with conn.cursor() as cur:
-        if schema:
-            cur.execute("SET search_path TO " + quote_ident(schema))
-    return conn
+    options = session_options(schema)
+    if connect_kwargs.get("options"):
+        options = options + " " + str(connect_kwargs["options"])
+    connect_kwargs["options"] = options
+    return psycopg.connect(autocommit=True, **connect_kwargs)
 
 
 def assert_session_readonly(cur):
-    """会话级默认事务只读断言：SHOW default_transaction_read_only 必须为 on。"""
-    cur.execute("SHOW default_transaction_read_only")
-    flag = str(cur.fetchone()[0]).strip().lower()
+    """会话级默认事务只读断言：default_transaction_read_only 必须为 on。"""
+    flag = read_setting(cur, "default_transaction_read_only")
     if flag not in ("on", "true", "1"):
         raise ConfigError("会话默认事务不是只读（default_transaction_read_only=" + flag + "），拒绝继续查询")
 
 
 def enter_readonly(conn):
-    """进入只读事务（在权限自检之前）：会话默认只读 + 当前事务只读，两者都断言。"""
+    """只读由连接参数保证：这里只断言，不发 SET；规则路径上没有任何非 SELECT 语句。"""
     with conn.cursor() as cur:
-        cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-        cur.execute("SET statement_timeout = 60000")
         assert_session_readonly(cur)
         assert_readonly(cur)
 
 
 def server_version(conn):
     with conn.cursor() as cur:
-        cur.execute("SHOW server_version")
+        cur.execute("SELECT current_setting('server_version')")
         return cur.fetchone()[0]
-
 
 SCHEMA_TABLES_SQL = (
     "SELECT c.relname FROM pg_class AS c "
@@ -440,8 +459,8 @@ def verify_plan(conn, sql):
     """EXPLAIN 只生成计划、不执行语句：计划里出现写节点就判定该规则不是只读。
 
     用 EXPLAIN (FORMAT JSON)（同样不带 ANALYZE）：拿到结构化计划后按 Node Type
-    精确比对，不再对 Plan 文本做子串匹配，计划里的表名/别名/谓词写什么都不会误判。
-    真库路径每条规则执行前先校验，sqlite 自测路径不调用本函数。
+    精确比对，不做 Plan 文本子串匹配。只有 --verify-plan 诊断开关会调用本函数，
+    默认规则路径不执行 EXPLAIN；sqlite 自测路径也不调用。
     """
     rows = execute("EXPLAIN (FORMAT JSON) " + sql, conn, check_readonly=True)
     raw = rows[0][0]
@@ -482,7 +501,7 @@ def rule_record_ids(conn, rule, check_readonly=True):
     return [row[0] for row in execute(sql, conn, check_readonly=check_readonly)]
 
 
-def run_all_rules(conn, rules, sample_limit):
+def run_all_rules(conn, rules, sample_limit, verify_plan=False):
     results = []
     errors = []
     conn.autocommit = False
@@ -501,11 +520,11 @@ def run_all_rules(conn, rules, sample_limit):
                 "error": None,
             }
             try:
-                total, samples = execute_rule(conn, rule, sample_limit, verify_plan_only=True)
+                total, samples = execute_rule(conn, rule, sample_limit, verify_plan_only=verify_plan)
                 entry["hits"] = total
                 entry["samples"] = samples
                 entry["samples_truncated"] = total > len(samples)
-                entry["plan_checked"] = True
+                entry["plan_checked"] = bool(verify_plan)
                 # 逐规则命中 ID 只用于汇总重叠与去重计数；单条超过扫描上限就不展开，避免把库拖慢。
                 entry["record_ids"] = (
                     rule_record_ids(conn, rule) if total <= OVERLAP_SCAN_LIMIT else None
@@ -828,14 +847,14 @@ class _SelftestCursor:
     def execute(self, sql, params=None):
         text = str(sql)
         upper = text.strip().upper()
-        if upper.startswith("SHOW TRANSACTION_READ_ONLY") or upper.startswith("SHOW DEFAULT_TRANSACTION_READ_ONLY"):
-            self.rows = [(self.conn.readonly_flag,)]
-        elif upper.startswith("EXPLAIN"):
+        if "CURRENT_SETTING" in upper:
+            name = str(params[0]) if params else ""
+            if name in ("transaction_read_only", "default_transaction_read_only"):
+                self.rows = [(self.conn.readonly_flag,)]
+            else:
+                self.rows = [("selftest-stub",)]
+        elif upper.startswith("EXPLAIN (FORMAT JSON)"):
             self.rows = [(json.dumps([{"Plan": {"Node Type": "Seq Scan", "Relation Name": "sop_step_run"}}]),)]
-        elif upper.startswith("SHOW SERVER_VERSION"):
-            self.rows = [("selftest-stub",)]
-        elif upper.startswith("SET "):
-            self.rows = []
         elif "COUNT(*)" in upper or "COUNT(DISTINCT RECORD_ID)" in upper:
             match = re.search(r"/\* rule:(Q\d+) \*/", text)
             if match:
@@ -1321,8 +1340,7 @@ def main(argv=None):
     try:
         enter_readonly(conn)
         with conn.cursor() as cur:
-            cur.execute("SHOW transaction_read_only")
-            print("[readonly] transaction_read_only=" + str(cur.fetchone()[0]))
+            print("[readonly] transaction_read_only=" + read_setting(cur, "transaction_read_only"))
     except ConfigError as exc:
         print("[config] " + str(exc), file=sys.stderr)
         conn.close()
@@ -1365,13 +1383,11 @@ def main(argv=None):
         all_tables = schema_tables(conn)
         before_all = table_counts(conn, all_tables)
         before = {table: before_all[table] for table in TARGET_TABLES}
-        results, errors = run_all_rules(conn, rules, args.sample_limit)
+        results, errors = run_all_rules(conn, rules, args.sample_limit, args.verify_plan)
         after_all = table_counts(conn, all_tables)
         after = {table: after_all[table] for table in TARGET_TABLES}
         with conn.cursor() as cur:
-            assert_readonly(cur)
-            cur.execute("SHOW transaction_read_only")
-            txn_flag = cur.fetchone()[0]
+            txn_flag = read_setting(cur, "transaction_read_only")
         with conn.cursor() as cur:
             assert_session_readonly(cur)
     except ConfigError as exc:

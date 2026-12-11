@@ -52,6 +52,19 @@ CONNECT_ATTEMPTS = 4
 CONNECT_TIMEOUT = 20
 
 
+def connect_schema(dsn, schema, attempts=CONNECT_ATTEMPTS, timeout=CONNECT_TIMEOUT):
+    """连接时用 options 直接设定 search_path：读写路径都不再发 SET 会话语句。"""
+    last = None
+    options = "-c search_path=" + quote_ident(schema)
+    for _ in range(attempts):
+        try:
+            return psycopg.connect(dsn, autocommit=True, connect_timeout=timeout, options=options)
+        except psycopg.OperationalError as exc:
+            last = exc
+            time.sleep(1.5)
+    raise last
+
+
 def connect(dsn, attempts=CONNECT_ATTEMPTS, timeout=CONNECT_TIMEOUT):
     """连接数据库；网络抖动时重试几次，避免整条用例被一次超时带崩。"""
     last = None
@@ -74,8 +87,8 @@ SCHEMA_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 def checked_schema_name(name):
     """schema 名白名单校验：只允许 ^[A-Za-z_][A-Za-z0-9_]*$，否则 ConfigError。
 
-    SET search_path 不接受参数占位符，所以只能把标识符拼进 SQL；因此这里用白名单
-    逐字符校验后再加双引号，杜绝把任意文本拼进 SET 语句。
+    search_path 通过连接参数（libpq options）传入，不接受参数占位符；因此这里用白名单
+    逐字符校验后再加双引号，杜绝把任意文本拼进连接参数。
     """
     if not isinstance(name, str) or not SCHEMA_NAME_RE.match(name) or len(name) > 63:
         raise ConfigError("schema 名不合法：" + str(name))
@@ -326,8 +339,7 @@ def apply_dataset(dsn, schema, name):
         raise ValueError("未知数据集：" + str(name))
     rows = BUILDERS[name]()
     ddl = SCHEMA_FILE.read_text(encoding="utf-8")
-    with connect(dsn) as conn:
-        conn.execute("SET search_path TO " + quote_ident(schema))
+    with connect_schema(dsn, schema) as conn:
         conn.execute(ddl)
         conn.execute("TRUNCATE sop_step_run, sop_instance, sop_template_version, staff_account, site, org")
         with conn.cursor() as cur:
@@ -415,21 +427,18 @@ def base_ids():
 
 
 def insert_instance(dsn, schema, inst):
-    with connect(dsn) as conn:
-        conn.execute("SET search_path TO " + quote_ident(schema))
+    with connect_schema(dsn, schema) as conn:
         conn.execute(INSTANCE_SQL, instance_tuple(inst))
 
 
 def insert_step(dsn, schema, step):
-    with connect(dsn) as conn:
-        conn.execute("SET search_path TO " + quote_ident(schema))
+    with connect_schema(dsn, schema) as conn:
         conn.execute(STEP_SQL, step_tuple(step))
 
 
 def count_rows(dsn, schema, tables):
     counts = {}
-    with connect(dsn) as conn:
-        conn.execute("SET search_path TO " + quote_ident(schema))
+    with connect_schema(dsn, schema) as conn:
         for table in tables:
             with conn.cursor() as cur:
                 cur.execute("SELECT count(*) FROM " + table)

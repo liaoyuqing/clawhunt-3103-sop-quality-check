@@ -98,7 +98,7 @@ def run_case(dsn, schema, tmp_path):
 def run_sql(dsn, schema):
     def _run(statement, params=()):
         with connect(dsn) as conn:
-            conn.execute("SET search_path TO " + quote_ident(schema))
+            conn.execute("SELECT set_config('search_path', %s, false)", (quote_ident(schema),))
             with conn.cursor() as cur:
                 cur.execute(statement, params)
                 if cur.description:

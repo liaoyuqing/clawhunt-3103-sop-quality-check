@@ -47,7 +47,9 @@ def scrub(text):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="EXPLAIN 计划校验的行数前后证据")
+    parser = argparse.ArgumentParser(
+        description="--verify-plan 诊断路径：EXPLAIN (FORMAT JSON) 计划校验的行数前后证据"
+    )
     parser.add_argument("--dsn", default=os.environ.get("SOP_DB_DSN", ""), help="连接串；缺省读环境变量")
     parser.add_argument("--schema", default="t3103_plan", help="一次性 schema 名")
     parser.add_argument("--out", default="docs/checks/plan-check.txt", help="证据输出文件")
@@ -63,11 +65,12 @@ def main(argv=None):
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     rules = load_rules(None)
-    # schema 名先过白名单（只允许 ^[A-Za-z_][A-Za-z0-9_]*$），再拼进 SET search_path。
+    # schema 名先过白名单（只允许 ^[A-Za-z_][A-Za-z0-9_]*$），再拼进连接参数 options。
     checked_schema_name(args.schema)
     reset_schema(args.dsn, args.schema)
     lines = [
-        "# EXPLAIN (FORMAT JSON) 只生成查询计划、不执行语句：按 Node Type 校验无写节点，下面每张表在计划前后行数必须一致。",
+        "# 诊断开关 --verify-plan 的独立证据：EXPLAIN (FORMAT JSON) 只生成查询计划、不执行语句，",
+        "# 按 Node Type 校验无写节点，下面每张表在计划前后行数必须一致；默认规则路径不执行 EXPLAIN。",
         "# 生成方式：python scripts/plan_check.py --schema <一次性 schema>",
         "",
         "rule\ttable\tbefore\tafter\tdelta",
@@ -75,8 +78,11 @@ def main(argv=None):
     deltas = []
     try:
         apply_dataset(args.dsn, args.schema, "bad")
-        with psycopg.connect(args.dsn, autocommit=True, connect_timeout=15) as conn:
-            conn.execute("SET search_path TO " + quote_ident(args.schema))
+        options = (
+            "-c search_path=" + quote_ident(args.schema)
+            + " -c default_transaction_read_only=on -c statement_timeout=60000"
+        )
+        with psycopg.connect(args.dsn, autocommit=True, connect_timeout=15, options=options) as conn:
             enter_readonly(conn)
             tables = schema_tables(conn)
             for rule in rules:
