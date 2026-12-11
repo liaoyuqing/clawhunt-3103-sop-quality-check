@@ -1,10 +1,10 @@
 {
   "report_version": "1.0",
   "label": "bad",
-  "generated_at": "2026-12-11T07:49:09+08:00",
+  "generated_at": "2026-12-11T08:13:18+08:00",
   "database": {
     "server_version": "16.16",
-    "schema": "t3103_ev_r12c"
+    "schema": "t3103_ev_r12d"
   },
   "dsn_source": "环境变量 SOP_DB_DSN",
   "readonly": {
@@ -41,7 +41,40 @@
         "unchanged": true
       }
     },
-    "unchanged": true
+    "unchanged": true,
+    "schema_tables": {
+      "org": {
+        "before": 2,
+        "after": 2,
+        "unchanged": true
+      },
+      "site": {
+        "before": 3,
+        "after": 3,
+        "unchanged": true
+      },
+      "sop_instance": {
+        "before": 17,
+        "after": 17,
+        "unchanged": true
+      },
+      "sop_step_run": {
+        "before": 35,
+        "after": 35,
+        "unchanged": true
+      },
+      "sop_template_version": {
+        "before": 3,
+        "after": 3,
+        "unchanged": true
+      },
+      "staff_account": {
+        "before": 4,
+        "after": 4,
+        "unchanged": true
+      }
+    },
+    "unchanged_all": true
   },
   "summary": {
     "rules": 10,
@@ -66,7 +99,8 @@
         "2d11e882-1a2e-5e0d-aa6c-6d80b32418e5"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q02",
@@ -81,7 +115,8 @@
         "d30cc454-b8da-5c5d-bbb9-dcfcc4e194ba"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q03",
@@ -98,7 +133,8 @@
         "df0b2f21-63bf-556d-96bb-0965714d61f8"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q04",
@@ -113,7 +149,8 @@
         "fbd0b2a3-0983-554f-85e4-22e696bc9294"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q05",
@@ -127,7 +164,8 @@
         "844dbc1e-d212-56c2-b223-e8309292ecea"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q06",
@@ -142,7 +180,8 @@
         "66811e81-42c1-5bb4-8cd9-f8181e2081a8"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q07",
@@ -158,7 +197,8 @@
         "a23aaf07-8b36-5e43-8017-05470c3a5664"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q08",
@@ -173,7 +213,8 @@
         "77685780-40be-588b-8cde-883667368ca0"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q09",
@@ -187,7 +228,8 @@
         "8feeacd0-96e1-53d2-a59d-3b5c7f12c2d7"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q10",
@@ -202,7 +244,8 @@
         "d7b4fa59-1fde-52c1-a719-f53ec11ec48e"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     }
   ],
   "reconciliation": {

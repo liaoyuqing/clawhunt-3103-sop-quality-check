@@ -347,11 +347,20 @@ def connect_session(params, schema):
     return conn
 
 
+def assert_session_readonly(cur):
+    """会话级默认事务只读断言：SHOW default_transaction_read_only 必须为 on。"""
+    cur.execute("SHOW default_transaction_read_only")
+    flag = str(cur.fetchone()[0]).strip().lower()
+    if flag not in ("on", "true", "1"):
+        raise ConfigError("会话默认事务不是只读（default_transaction_read_only=" + flag + "），拒绝继续查询")
+
+
 def enter_readonly(conn):
-    """进入只读事务（在权限自检之前）：先设会话默认只读，再断言生效。"""
+    """进入只读事务（在权限自检之前）：会话默认只读 + 当前事务只读，两者都断言。"""
     with conn.cursor() as cur:
         cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         cur.execute("SET statement_timeout = 60000")
+        assert_session_readonly(cur)
         assert_readonly(cur)
 
 
@@ -361,9 +370,25 @@ def server_version(conn):
         return cur.fetchone()[0]
 
 
-def table_counts(conn):
-    counts = {}
+SCHEMA_TABLES_SQL = (
+    "SELECT c.relname FROM pg_class AS c "
+    "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY 1"
+)
+
+
+def schema_tables(conn):
+    """当前 schema 下的全部普通表：用于「除 6 张目标表外也没有任何表被改动」的前后比对。"""
+    names = [str(row[0]) for row in execute(SCHEMA_TABLES_SQL, conn, check_readonly=True)]
     for table in TARGET_TABLES:
+        if table not in names:
+            names.append(table)
+    return names
+
+
+def table_counts(conn, tables=None):
+    counts = {}
+    for table in (tables or TARGET_TABLES):
         try:
             with conn.cursor() as cur:
                 assert_readonly(cur)
@@ -392,8 +417,29 @@ def execute(sql, conn, params=None, check_readonly=False):
         cur.close()
 
 
-def execute_rule(conn, rule, sample_limit, check_readonly=True):
+PLAN_WRITE_NODES = ("ModifyTable", "Insert on", "Update on", "Delete on", "Merge on")
+
+
+def verify_plan(conn, sql):
+    """EXPLAIN 只生成计划、不执行语句：计划里出现写节点就判定该规则不是只读。
+
+    这是「只执行 SELECT」的运行时证明（静态首词校验之外的第二道）：
+    真库路径每条规则执行前先 EXPLAIN，sqlite 自测路径不调用本函数。
+    """
+    rows = execute("EXPLAIN (VERBOSE) " + sql, conn, check_readonly=True)
+    plan = chr(10).join(str(row[0]) for row in rows)
+    for node in PLAN_WRITE_NODES:
+        if node in plan:
+            raise ConfigError("规则包含写计划节点 " + node + "，拒绝执行：" + sql[:120])
+    if not any(word in plan for word in ("Scan", "Aggregate", "Sort", "Hash", "Join", "Result", "CTE")):
+        raise ConfigError("规则计划为空或不可识别，拒绝执行：" + sql[:120])
+    return True
+
+
+def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only=False):
     """执行单条规则：复用 execute()，先计数再取样例；sqlite 自测传 check_readonly=False。"""
+    if verify_plan_only:
+        verify_plan(conn, rule["sql"])          # 先证明这条规则的计划里没有写节点
     limit = checked_sample_limit(sample_limit)   # 已保证是 1..1000 的 int，才允许拼进 SQL
     counted = "SELECT count(*) FROM (" + rule["sql"] + ") AS hit_rows"
     sampled = (
@@ -424,10 +470,11 @@ def run_all_rules(conn, rules, sample_limit):
                 "error": None,
             }
             try:
-                total, samples = execute_rule(conn, rule, sample_limit)
+                total, samples = execute_rule(conn, rule, sample_limit, verify_plan_only=True)
                 entry["hits"] = total
                 entry["samples"] = samples
                 entry["samples_truncated"] = total > len(samples)
+                entry["plan_checked"] = True
                 results.append(entry)
             except Exception as exc:
                 entry["error"] = type(exc).__name__ + ": " + str(exc)
@@ -600,13 +647,20 @@ def render_markdown(context):
     return chr(10).join(lines) + chr(10)
 
 
-def build_report(args, dsn_source, version, txn_flag, before, after, results, errors, summary, exit_code):
+def build_report(args, dsn_source, version, txn_flag, before, after, results, errors, summary, exit_code,
+                 before_all=None, after_all=None):
     tables = {}
     for table in TARGET_TABLES:
         old = before.get(table)
         new = after.get(table)
         tables[table] = {"before": old, "after": new, "unchanged": old == new}
     unchanged = all(item["unchanged"] for item in tables.values())
+    before_all = before if before_all is None else before_all
+    after_all = after if after_all is None else after_all
+    schema_rows = {}
+    for table, old in before_all.items():
+        new = after_all.get(table)
+        schema_rows[table] = {"before": old, "after": new, "unchanged": old == new}
     reconciliation = reconcile(args.expect, results) if args.expect else None
     return {
         "report_version": "1.0",
@@ -618,6 +672,8 @@ def build_report(args, dsn_source, version, txn_flag, before, after, results, er
             "transaction_read_only": txn_flag,
             "tables": tables,
             "unchanged": unchanged,
+            "schema_tables": schema_rows,
+            "unchanged_all": all(item["unchanged"] for item in schema_rows.values()),
         },
         "summary": dict(summary, exit_code=exit_code),
         "rules": results,
@@ -716,8 +772,10 @@ class _SelftestCursor:
     def execute(self, sql, params=None):
         text = str(sql)
         upper = text.strip().upper()
-        if upper.startswith("SHOW TRANSACTION_READ_ONLY"):
+        if upper.startswith("SHOW TRANSACTION_READ_ONLY") or upper.startswith("SHOW DEFAULT_TRANSACTION_READ_ONLY"):
             self.rows = [(self.conn.readonly_flag,)]
+        elif upper.startswith("EXPLAIN"):
+            self.rows = [("Seq Scan on sop_step_run  (cost=0.00..1.00 rows=1 width=32)",)]
         elif upper.startswith("SHOW SERVER_VERSION"):
             self.rows = [("selftest-stub",)]
         elif upper.startswith("SET "):
@@ -1229,13 +1287,18 @@ def main(argv=None):
         return EXIT_PRIVILEGE
     try:
         version = server_version(conn)
-        before = table_counts(conn)
+        all_tables = schema_tables(conn)
+        before_all = table_counts(conn, all_tables)
+        before = {table: before_all[table] for table in TARGET_TABLES}
         results, errors = run_all_rules(conn, rules, args.sample_limit)
-        after = table_counts(conn)
+        after_all = table_counts(conn, all_tables)
+        after = {table: after_all[table] for table in TARGET_TABLES}
         with conn.cursor() as cur:
             assert_readonly(cur)
             cur.execute("SHOW transaction_read_only")
             txn_flag = cur.fetchone()[0]
+        with conn.cursor() as cur:
+            assert_session_readonly(cur)
     except ConfigError as exc:
         print("[config] " + str(exc), file=sys.stderr)
         return EXIT_CONFIG
@@ -1243,7 +1306,8 @@ def main(argv=None):
         conn.close()
     summary = summarize(results)
     exit_code = decide_exit_code(summary, errors, args.strict)
-    report = build_report(args, dsn_source, version, txn_flag, before, after, results, errors, summary, exit_code)
+    report = build_report(args, dsn_source, version, txn_flag, before, after, results, errors, summary, exit_code,
+                          before_all, after_all)
     written = write_reports(args, report)
     print_console(report, written, args.quiet)
     if errors:

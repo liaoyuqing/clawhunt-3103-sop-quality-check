@@ -1,10 +1,10 @@
 {
   "report_version": "1.0",
   "label": "warnings",
-  "generated_at": "2026-12-11T07:49:18+08:00",
+  "generated_at": "2026-12-11T08:13:30+08:00",
   "database": {
     "server_version": "16.16",
-    "schema": "t3103_ev_r12c"
+    "schema": "t3103_ev_r12d"
   },
   "dsn_source": "环境变量 SOP_DB_DSN",
   "readonly": {
@@ -41,7 +41,40 @@
         "unchanged": true
       }
     },
-    "unchanged": true
+    "unchanged": true,
+    "schema_tables": {
+      "org": {
+        "before": 2,
+        "after": 2,
+        "unchanged": true
+      },
+      "site": {
+        "before": 3,
+        "after": 3,
+        "unchanged": true
+      },
+      "sop_instance": {
+        "before": 5,
+        "after": 5,
+        "unchanged": true
+      },
+      "sop_step_run": {
+        "before": 11,
+        "after": 11,
+        "unchanged": true
+      },
+      "sop_template_version": {
+        "before": 3,
+        "after": 3,
+        "unchanged": true
+      },
+      "staff_account": {
+        "before": 4,
+        "after": 4,
+        "unchanged": true
+      }
+    },
+    "unchanged_all": true
   },
   "summary": {
     "rules": 10,
@@ -62,7 +95,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q02",
@@ -74,7 +108,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q03",
@@ -89,7 +124,8 @@
         "f6a0c748-f870-5f66-b6c8-08e28db73b4b"
       ],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q04",
@@ -101,7 +137,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q05",
@@ -113,7 +150,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q06",
@@ -125,7 +163,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q07",
@@ -137,7 +176,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q08",
@@ -149,7 +189,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q09",
@@ -161,7 +202,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     },
     {
       "id": "Q10",
@@ -173,7 +215,8 @@
       "hits": 0,
       "samples": [],
       "samples_truncated": false,
-      "error": null
+      "error": null,
+      "plan_checked": true
     }
   ],
   "reconciliation": {

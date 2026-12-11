@@ -123,4 +123,38 @@ def test_script_can_run_twice_without_side_effects(run_case):
     assert first[1]["summary"]["total_hits"] == second[1]["summary"]["total_hits"] == 0
     assert len(set(keys)) == 2
 
+def test_schema_wide_row_counts_are_unchanged(run_case):
+    """除 6 张目标表外，当前 schema 里所有普通表也必须在运行前后行数一致（report.readonly.schema_tables）。"""
+    proc, report = run_case("ro-all", dataset="bad")
+    schema_tables = report["readonly"]["schema_tables"]
+    assert set(schema_tables) >= set(TARGET_TABLES)
+    assert all(item["unchanged"] is True for item in schema_tables.values()), schema_tables
+    assert report["readonly"]["unchanged_all"] is True
+
+
+def test_every_rule_plan_is_checked_with_explain(run_case):
+    """每条规则执行前都做过 EXPLAIN 计划校验（plan_checked=True），计划里没有写节点。"""
+    proc, report = run_case("ro-plan", dataset="clean")
+    assert all(entry.get("plan_checked") is True for entry in report["rules"]), [
+        entry["id"] for entry in report["rules"] if not entry.get("plan_checked")
+    ]
+
+
+def test_non_select_rule_is_rejected_at_load_time(tmp_path, monkeypatch):
+    """把一条规则改写成 INSERT：load_rules 必须以 ConfigError 拒绝，脚本非 0 退出且不执行任何规则。"""
+    import check_sop_data_quality as checker
+
+    bad_dir = tmp_path / "rules"
+    bad_dir.mkdir()
+    (bad_dir / "Q99_write.sql").write_text(
+        "-- id: Q99\n-- name: 故意写入\n-- level: blocker\n-- target: sop_step_run\n-- fix: 仅测试\n"
+        "INSERT INTO sop_step_run (id) VALUES ('x')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(checker, "RULES_DIR", bad_dir)
+    monkeypatch.setattr(checker, "BASE_DIR", tmp_path)
+    with pytest.raises(checker.ConfigError) as info:
+        checker.load_rules(None)
+    assert "不是只读查询" in str(info.value)
+
 pytestmark = pytest.mark.db
