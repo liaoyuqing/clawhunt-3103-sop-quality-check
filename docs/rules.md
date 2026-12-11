@@ -11,7 +11,7 @@
 
 两张表都遵循统一约定：`id`、`org_id`、`site_id`、`created_at`、`created_by`、`updated_at`、`deleted_at`。**所有规则都只统计 `deleted_at IS NULL` 的行**：软删除的行属于历史留存，不参与复盘统计，也不该被当成数据质量问题。
 
-每条规则返回一个 `record_id` 列（被判定有问题的记录 ID），脚本用 `SELECT count(DISTINCT record_id) FROM (规则) AS hit_rows` 取命中数，再用 `SELECT DISTINCT record_id ... ORDER BY record_id LIMIT 20` 取样例——规则 SQL 因 JOIN 放大行数时，同一记录只算一次。命中合计按规则逐条累加；`summary.distinct_records` 是全部命中记录的并集大小，`summary.overlap_records` 是被两条及以上规则同时命中的记录数。因此规则只允许 `SELECT` / `WITH`，不得有副作用，也不要在 SQL 里写 `LIMIT`——样例上限由脚本统一控制（`--sample-limit`）。
+每条规则返回一个 `record_id` 列，一行代表一条违规记录（违规行本身，不是它所属的实例）。脚本用 `SELECT count(*) FROM (规则) AS hit_rows` 取命中数，再用 `SELECT record_id ... ORDER BY record_id LIMIT 20` 取样例：**一行命中 = 一条违规记录行**，不做 `DISTINCT` 去重，因此「命中数 = 埋入错误数」可以直接对账。为此每条规则的 SQL 必须只投影违规行本身、不能因 JOIN 放大行数（当前 10 条规则都是这样）。命中合计按规则逐条累加；`summary.distinct_records` 是全部命中记录 ID 的并集大小（跨规则去重），`summary.overlap_records` 是被两条及以上规则同时命中的记录数。规则只允许 `SELECT` / `WITH`，不得有副作用，也不要在 SQL 里写 `LIMIT`——样例上限由脚本统一控制（`--sample-limit`）。
 
 ## 级别怎么定
 
@@ -57,9 +57,9 @@
 ## Q05 · 已完成实例仍有待处理步骤
 
 - 级别：blocker
-- 判定：实例 `status = 'completed'`，且它下面存在未软删除、`status = 'pending'` 的步骤。返回 `record_id` 是实例 ID。
+- 判定：实例 `status = 'completed'`，且它下面存在未软删除、`status = 'pending'` 的步骤。返回 `record_id` 是**待处理步骤行**（`sop_step_run.id`）的 ID。
 - 为什么是 blocker：实例说完成了、步骤还没做完，两者必有一个是错的，复盘结论无法同时采信。
-- 边界：一个实例有多个 pending 步骤也只算一条命中（问题在实例级别），这就是样例里看到实例 ID 而不是步骤 ID 的原因。
+- 边界：一个实例有多个 pending 步骤就算多条命中（每个待办步骤是一行待修数据）；`cancelled` 或已软删除的步骤不算；实例本身软删除时其步骤也不算。
 - 修复：核对实例状态与步骤状态谁是准的；步骤没做完就把实例回退为 `in_progress`。
 
 ## Q06 · 步骤截止时间早于实例创建时间
@@ -81,10 +81,10 @@
 ## Q08 · 单步耗时超过 30 天
 
 - 级别：warning
-- 判定：两个分支的并集——`finished_at - started_at > interval '30 days'`（已完成但耗时超 30 天）**或** `now() - started_at > interval '30 days'`（还没点完成、但相对今天已经超期 30 天以上）。
+- 判定：规则 SQL 只做方言无关的候选筛选（未软删除、`status <> 'cancelled'`、`started_at IS NOT NULL`，并返回 `record_id, started_at, finished_at`）；30 天阈值由脚本的 post 判定用 Python 计算：`finished_at` 非空时看 `finished_at - started_at > 30 天`，为空时看 `now - started_at > 30 天`（相对检查时刻）。
 - 为什么是 warning：可能是真的拖了很久（业务事实），也可能是有人忘了点完成（数据问题），需要人看一眼才能定性。
 - 为什么必须带未完成分支：只看 `finished_at - started_at` 时，`started_at` 很久以前、`finished_at` 仍为空的在办步骤永远命不中——而这恰恰是复盘前最该挑出来的卡单。旧口径下这类步骤完全不可见。
-- 边界：`started_at` 为空不比较（没开始的步骤没有耗时）；恰好 30 天不算超过；`status = 'cancelled'` 与软删除的行不参与。阈值写在 SQL 里，改阈值改这一条即可。
+- 边界：`started_at` 为空不比较（没开始的步骤没有耗时）；恰好 30 天不算超过；`status = 'cancelled'` 与软删除的行不参与。阈值是脚本常量 `DURATION_LIMIT`，改阈值改它即可；规则 SQL 里没有 `interval` / `now()`，PostgreSQL 与 SQLite 执行同一份 SQL 文本。
 - 修复：逐条确认；忘了点完成的按实际时间修正，真拖很久的写进复盘结论作为流程瓶颈。
 
 ## Q09 · 实例引用的模板版本不存在
@@ -103,6 +103,24 @@
 - 边界：站点行软删除按「不存在」处理；只看归属，不校验站点是否启用。
 - 修复：纠正 `site_id` 或 `org_id`；先查同步链路的写入来源。
 
+## 计数单位（一行命中 = 一条违规记录行）
+
+| 规则 | 一行命中是 | bad 集埋入数 | 级别 |
+| --- | --- | --- | --- |
+| Q01 | 一条 `sop_step_run`（结束早于开始） | 3 | blocker |
+| Q02 | 一条 `sop_instance`（completed 无结束时间） | 2 | blocker |
+| Q03 | 一条 `sop_step_run`（skipped 无原因） | 4 | warning |
+| Q04 | 一条 `sop_step_run`（同实例同步骤的重复未取消行） | 2 | blocker |
+| Q05 | 一条 `sop_step_run`（completed 实例下的 pending 步骤） | 2 | blocker |
+| Q06 | 一条 `sop_step_run`（截止早于实例创建） | 2 | warning |
+| Q07 | 一条 `sop_step_run`（负责人已停用） | 2 | blocker |
+| Q08 | 一条 `sop_step_run`（耗时或已等超过 30 天） | 3 | warning |
+| Q09 | 一条 `sop_instance`（模板版本不存在） | 1 | warning |
+| Q10 | 一条 `sop_instance`（站点不属于该组织） | 2 | warning |
+
+合计 23 行（blocker 11 / warning 12），与 `fixtures/expected/bad.json` 一致；同一实例上有多条违规步骤时按步骤行分别计数，Q05 就是典型：一个完成实例下两个 pending 步骤算 2 行。
+
+`warnings` 数据集只含 warning 级缺陷（Q03 / Q06 / Q08 / Q09 / Q10），期望 2 命中、退出码 0。
 ## 命中数怎么对账
 
 `fixtures/expected/*.json` 记录每份数据集「埋进去多少条」。运行时加 `--expect fixtures/expected/bad.json`，报告里会多一张对账表，逐条比期望与实际；不一致的规则编号写进 `reconciliation.mismatches`，JSON 里 `matched` 为 `false`。这一层对账是给验收用的：埋错数据集必须全部对上，干净数据集必须全 0。

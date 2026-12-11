@@ -3,9 +3,9 @@ bad	Q01	3	3	true
 bad	Q02	2	2	true
 bad	Q03	4	4	true
 bad	Q04	2	2	true
-bad	Q05	1	1	true
+bad	Q05	2	2	true
 bad	Q06	2	2	true
-bad	Q07	3	3	true
+bad	Q07	2	2	true
 bad	Q08	3	3	true
 bad	Q09	1	1	true
 bad	Q10	2	2	true

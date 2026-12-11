@@ -98,6 +98,21 @@ def main(argv=None):
 
     (out_dir / "check-runs.log").write_text("\n\n".join(console_blocks) + "\n", encoding="utf-8")
 
+    # 方言对照：同一份 bad 数据集、同一份规则 SQL 在 PG16 与 SQLite 上逐规则比对命中数。
+    par_schema = args.schema + "_par"
+    par_proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "dialect_parity.py"),
+            "--dsn", args.dsn,
+            "--schema", par_schema,
+            "--out", str(out_dir / "dialect-parity.txt"),
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(ROOT),
+    )
+    if par_proc.returncode != 0:
+        print("[parity] FAIL exit=" + str(par_proc.returncode) + "\n" + par_proc.stdout + par_proc.stderr, file=sys.stderr)
+
     report = {}
     import json
 
@@ -151,7 +166,7 @@ def main(argv=None):
         "AC1 | 命中数与埋入数一致 | 期望 matched=true | 实测 matched="
         + ("true" if bad["reconciliation"]["matched"] else "false")
         + " | 证据 docs/checks/report-bad.json（reconciliation）",
-        "AC1 | 命中去重与跨规则重叠 | 期望 distinct=命中合计、overlap=0 | 实测 distinct="
+        "AC1 | 行级计数与跨规则重叠 | 期望 distinct=命中合计、overlap=0 | 实测 distinct="
         + str(bad["summary"]["distinct_records"]) + " overlap=" + str(bad["summary"]["overlap_records"])
         + " | 证据 docs/checks/report-bad.json（summary）",
         "AC1 | 干净数据集零命中 | 期望 0 | 实测 " + str(clean["summary"]["total_hits"]) + " | 证据 docs/checks/report-clean.json",
@@ -170,7 +185,9 @@ def main(argv=None):
     for line in exit_lines:
         print("[exit-code] " + line)
     print("[evidence] 文件：" + ", ".join(sorted(path.name for path in out_dir.iterdir())))
-    return 0 if all(run["exit"] == (1 if run["dataset"] == "bad" else 0) for run in runs) else 1
+    ok = all(run["exit"] == (1 if run["dataset"] == "bad" else 0) for run in runs)
+    ok = ok and par_proc.returncode == 0 and "parity=ok" in par_proc.stdout
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

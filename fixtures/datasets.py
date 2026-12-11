@@ -42,8 +42,8 @@ def ts(year, month, day, hour=9, minute=0):
 def ts_days_ago(days, hour=9, minute=0):
     """相对今天往前推若干天的时刻。
 
-    Q08 的「未完成但已超期」分支按 now() - started_at 判定，样本时间必须相对当前日期，
-    写死日历日期会随着时间推移变得不稳定。
+    Q08 的「未完成但已超期」分支由 Python 用 now - started_at 判定，样本时间必须相对
+    当前日期，写死日历日期会随着时间推移变得不稳定。
     """
     today = dt.datetime.now(TZ).replace(hour=hour, minute=minute, second=0, microsecond=0)
     return today - dt.timedelta(days=days)
@@ -223,12 +223,13 @@ def build_bad():
         mk_step(i9, "q04-s3", "cancelled", "site_visit", a2, None, None, None),
     ])
 
-    # Q05 x1：completed 实例仍有 pending 步骤。
+    # Q05 x2：completed 实例仍有 pending 步骤；同一实例两个待办步骤算两行命中。
     i10 = mk_instance("q05-i1", o1, s1, "completed", ts(2026, 11, 20), ts(2026, 11, 20, 10), ts(2026, 11, 22, 17))
     instances.append(i10)
     steps.extend([
         mk_step(i10, "q05-s1", "completed", "checkin", a1, ts(2026, 11, 20, 10), ts(2026, 11, 20, 11), ts(2026, 11, 21)),
         mk_step(i10, "q05-s2", "pending", "review", a2, None, None, ts(2026, 11, 25)),
+        mk_step(i10, "q05-s3", "pending", "follow_up", a2, None, None, ts(2026, 11, 26)),
     ])
 
     # Q06 x2：due_at 早于实例 created_at。
@@ -239,13 +240,13 @@ def build_bad():
         mk_step(i11, "q06-s2", "pending", "confirm", a2, None, None, ts(2026, 11, 22)),
     ])
 
-    # Q07 x3：负责人是已停用账号。
+    # Q07 x2：负责人是已停用账号（第三条改派在职账号，不再算违规）。
     i12 = mk_instance("q07-i1", o1, s1, "completed", ts(2026, 11, 25), ts(2026, 11, 25, 10), ts(2026, 11, 26, 17))
     instances.append(i12)
     steps.extend([
         mk_step(i12, "q07-s1", "completed", "checkin", a3, ts(2026, 11, 25, 10), ts(2026, 11, 25, 11), ts(2026, 11, 28)),
         mk_step(i12, "q07-s2", "completed", "matchmaking", a3, ts(2026, 11, 25, 13), ts(2026, 11, 26, 10), ts(2026, 11, 28)),
-        mk_step(i12, "q07-s3", "completed", "review", a3, ts(2026, 11, 26, 10), ts(2026, 11, 26, 16), ts(2026, 11, 28)),
+        mk_step(i12, "q07-s3", "completed", "review", a1, ts(2026, 11, 26, 10), ts(2026, 11, 26, 16), ts(2026, 11, 28)),
     ])
 
     # Q08 x3：两条已完成但耗时超 30 天（74 / 75 天），外加一条未完成却已超期 30 天以上的在办步骤。
@@ -256,7 +257,7 @@ def build_bad():
         mk_step(i13, "q08-s2", "completed", "review", a2, ts(2026, 9, 2, 10), ts(2026, 11, 15, 11), ts(2026, 9, 12)),
     ])
     # 第三条：步骤还没点完成，但 started_at 是 40 天前（相对检查日已超 30 天），
-    # 旧口径只看 finished_at - started_at，这类在办步骤永远命不中；新口径用 now() - started_at 兜住。
+    # 只按 finished_at - started_at 判定时会漏掉在办步骤；Q08 的 post 判定用 now - started_at 兜住。
     overdue_started = ts_days_ago(40)
     i18 = mk_instance("q08-i2", o1, s1, "in_progress", overdue_started - dt.timedelta(days=1), overdue_started)
     instances.append(i18)

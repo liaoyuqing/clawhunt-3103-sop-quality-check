@@ -2,47 +2,43 @@
 
 ## 顺序说明
 
-main() 先 enter_readonly()：只读与超时都在连接参数里（options='-c default_transaction_read_only=on -c statement_timeout=60000'），
-连上即生效，进程内不发 SET；enter_readonly() 只断言——assert_session_readonly() 用 SELECT current_setting('default_transaction_read_only')、
-assert_readonly() 用 SELECT current_setting('transaction_read_only') 读取标志，两者都必须 on。
-再 check_privileges()（current_user / current_schema() / has_schema_privilege / to_regclass / has_table_privilege），最后才跑规则。
-权限自检语句全部是 SELECT，已在只读会话内执行，不可能产生副作用。
-默认规则路径只有 SELECT；EXPLAIN (FORMAT JSON) 计划校验是独立诊断开关 --verify-plan（默认关闭），不属于只读规则执行路径。
+main() 先 enter_readonly()：只读与超时都在连接参数里（options='-c default_transaction_read_only=on -c statement_timeout=60000'），连上即生效，进程内不发 SET；enter_readonly() 只断言——assert_session_readonly() 用 SELECT current_setting('default_transaction_read_only')、assert_readonly() 用 SELECT current_setting('transaction_read_only') 读取标志，两者都必须 on。再 check_privileges()（current_user / current_schema() / has_schema_privilege / to_regclass / has_table_privilege），最后才跑规则。权限自检语句全部是 SELECT，已在只读会话内执行，不可能产生副作用。默认规则路径只有 SELECT；EXPLAIN (FORMAT JSON) 计划校验是独立诊断开关 --verify-plan（默认关闭），不属于只读规则执行路径。
 
 ## 正常角色（postgres）
 
 ```
 [db] user=postgres host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=postgres schema=t3103_r14_3d731d93 can_create=yes select=ok
+[privilege] user=postgres schema=t3103_priv18 can_create=yes select=ok
 [Q01] blocker hits=3    samples=3   HIT
 [Q02] blocker hits=2    samples=2   HIT
 [Q03] warning hits=4    samples=4   HIT
 [Q04] blocker hits=2    samples=2   HIT
-[Q05] blocker hits=1    samples=1   HIT
+[Q05] blocker hits=2    samples=2   HIT
 [Q06] warning hits=2    samples=2   HIT
-[Q07] blocker hits=3    samples=3   HIT
+[Q07] blocker hits=2    samples=2   HIT
 [Q08] warning hits=3    samples=3   HIT
 [Q09] warning hits=1    samples=1   HIT
 [Q10] warning hits=2    samples=2   HIT
 [summary] rules=10 hit_rules=10 hits=23 blockers=11 warnings=12 distinct=23 overlap=0
 [reconcile] matched=true file=fixtures/expected/bad.json
-[report] out\diag\report-bad.md
-[report] out\diag\report-bad.json
+[report] out/diag18/report-bad.md
+[report] out/diag18/report-bad.json
 [exit] 1
+```
+退出码：1（存在 blocker，EXIT_BLOCKER=1）
+
+## 受限角色（仅 schema USAGE、无 SELECT）
 
 ```
-
-## 受限角色（仅有 schema USAGE、无 SELECT）
-
-```
-[db] user=postgres host=<数据库主机> dbname=<数据库名>
+[db] user=sop_ro18 host=<数据库主机> dbname=<数据库名>
 [readonly] transaction_read_only=on
-[privilege] user=sop_ro schema=t3103_r14_3d731d93 can_create=no select=missing
+[privilege] user=sop_ro18 schema=t3103_priv18 can_create=no select=missing
+```
 
+```
 [stderr]
-[privilege] 缺少 SELECT 权限：org、site、staff_account、sop_template_version、sop_instance、sop_step_run；请执行 GRANT SELECT ON TABLE <表> TO sop_ro 后重试
-
+[privilege] 缺少 SELECT 权限：org、site、staff_account、sop_template_version、sop_instance、sop_step_run；请执行 GRANT SELECT ON TABLE <表> TO sop_ro18 后重试
 ```
 
 受限角色退出码：3（EXIT_PRIVILEGE=3）；stdout 含 [readonly] transaction_read_only=on：是；出现规则/汇总行：否（一条规则都没跑）

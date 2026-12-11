@@ -1,3 +1,1 @@
-$ python -m pytest tests -q
-87 passed in 345.47s (0:05:45)
-PYTEST_EXIT=0
+﻿92 passed in 397.84s (0:06:37)

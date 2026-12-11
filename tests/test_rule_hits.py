@@ -25,8 +25,8 @@ def test_all_ten_rules_hit_exactly_the_buried_counts(run_case):
     assert report["reconciliation"]["mismatches"] == []
     assert proc.returncode == 1
 
-def test_join_duplicates_collapse_to_one_record(run_case, dsn, schema):
-    """规则 SQL 因 JOIN 出现重复行时：命中数与样例都按 DISTINCT record_id 去重，不重复计数。"""
+def test_join_rows_are_counted_one_by_one(run_case, dsn, schema):
+    """命中口径是行级：规则 SQL 若被 JOIN 放大，命中数等于放大后的行数，不做 DISTINCT 去重。"""
     import psycopg
 
     import check_sop_data_quality as checker
@@ -55,9 +55,9 @@ def test_join_duplicates_collapse_to_one_record(run_case, dsn, schema):
             "SELECT count(*) FROM sop_step_run AS s JOIN sop_step_run AS peer ON peer.instance_id = s.instance_id"
         ).fetchone()[0]
     assert amplified > raw, (amplified, raw)
-    assert hits == raw                       # 去重后等于记录数，而不是 JOIN 放大的行数
-    assert len(samples) == 20 and len(set(samples)) == 20
-    assert len(set(samples)) <= hits
+    assert hits == amplified                 # 行级口径：命中数等于违规记录行数（含 JOIN 放大的行）
+    assert len(samples) == 20 and len(set(samples)) <= 20
+    assert hits >= len(set(samples))
 
 
 def test_level_totals_match_the_rule_levels(run_case):
@@ -81,9 +81,9 @@ def test_samples_are_the_buried_records(run_case):
     assert samples["Q02"] == {uid("q02-i1"), uid("q02-i2")}
     assert samples["Q03"] == {uid("q03-s1"), uid("q03-s2"), uid("q03-s3"), uid("q03-s4")}
     assert samples["Q04"] == {uid("q04-s1"), uid("q04-s2")}
-    assert samples["Q05"] == {uid("q05-i1")}
+    assert samples["Q05"] == {uid("q05-s2"), uid("q05-s3")}
     assert samples["Q06"] == {uid("q06-s1"), uid("q06-s2")}
-    assert samples["Q07"] == {uid("q07-s1"), uid("q07-s2"), uid("q07-s3")}
+    assert samples["Q07"] == {uid("q07-s1"), uid("q07-s2")}
     assert samples["Q08"] == {uid("q08-s1"), uid("q08-s2"), uid("q08-s3")}
     assert samples["Q09"] == {uid("q09-i1")}
     assert samples["Q10"] == {uid("q10-i1"), uid("q10-i2")}
@@ -151,7 +151,7 @@ def test_reconciliation_reports_the_mismatching_rule(run_case, tmp_path):
     assert report["reconciliation"]["matched"] is False
     assert report["reconciliation"]["mismatches"] == ["Q05"]
     rows = {row["id"]: row for row in report["reconciliation"]["rows"]}
-    assert rows["Q05"] == {"id": "Q05", "expected": 5, "actual": 1, "matched": False}
+    assert rows["Q05"] == {"id": "Q05", "expected": 5, "actual": 2, "matched": False}
     assert proc.returncode == 1
 
 def test_markdown_matches_json(run_case, tmp_path):

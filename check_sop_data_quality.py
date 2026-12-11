@@ -12,7 +12,7 @@
 PGPASSWORD 是标准 libpq 变量：连接前读取一次并立即从进程环境移除；检测到命令行参数携带口令时拒绝运行（退出码 2）。
 
 数据库连接串只从环境变量 SOP_DB_DSN 或 --dsn 读取，不写进报告、日志与代码。
-本脚本对数据库只发 SET（会话设置）与 SELECT，不写任何业务表。
+本脚本对数据库只发 SELECT（会话设置走连接参数），不写任何业务表。
 """
 
 import argparse
@@ -50,6 +50,7 @@ REQUIRED_META = ("id", "name", "level", "target", "fix")
 SAMPLE_LIMIT_MAX = 1000
 # 跨规则重叠统计需要把每条规则的命中 ID 全取回来；总命中超过这个量级时只报总数、不展开扫描。
 OVERLAP_SCAN_LIMIT = 5000
+DURATION_LIMIT = datetime.timedelta(days=30)
 
 
 class ConfigError(Exception):
@@ -176,6 +177,7 @@ def load_rules(selected):
                 "level": meta["level"].lower(),
                 "target": meta["target"],
                 "fix": meta["fix"],
+                "post": (meta.get("post") or "").strip(),
                 "sql": sql,
                 "sql_file": "rules/" + path.name,
             }
@@ -475,16 +477,56 @@ def verify_plan(conn, sql):
     return True
 
 
+def parse_timestamp(value):
+    """把 sqlite 文本或 psycopg 的 datetime 统一成带时区的 datetime（UTC）。"""
+    if isinstance(value, datetime.datetime):
+        return value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)
+    text = str(value).strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"):
+        try:
+            return datetime.datetime.strptime(text, fmt).replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            continue
+    return datetime.datetime.fromisoformat(text).replace(tzinfo=datetime.timezone.utc)
+
+
+def step_duration_over_limit(row, now=None):
+    """Q08 的 30 天阈值判定：已完成看 finished-started，未完成看 now-started。
+
+    阈值由 Python 计算 cutoff，不依赖 SQL 方言（规则 SQL 里没有 interval / now()）。
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    started = parse_timestamp(row[1])
+    finished = row[2]
+    if finished is None:
+        return now - started > DURATION_LIMIT
+    return parse_timestamp(finished) - started > DURATION_LIMIT
+
+
+POST_FILTERS = {"duration_over_30d": step_duration_over_limit}
+
+
 def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only=False):
-    """执行单条规则：复用 execute()，先计数再取样例；sqlite 自测传 check_readonly=False。"""
+    """执行单条规则，返回 (命中数, 样例 ID)；一行命中 = 一条违规记录，不按实例去重。
+
+    Q08 带 post 标记：SQL 只做方言无关的候选筛选，30 天阈值由 Python 计算 cutoff 后判定，
+    因此 PostgreSQL 与 SQLite 执行同一份 SQL 文本；其余规则直接在 SQL 里过滤，用 count(*)
+    逐行统计，SQL 无需去重（每条规则只投影违规记录本身，record_id 唯一）。
+    """
     if verify_plan_only:
         verify_plan(conn, rule["sql"])          # 先证明这条规则的计划里没有写节点
     limit = checked_sample_limit(sample_limit)   # 已保证是 1..1000 的 int，才允许拼进 SQL
-    # 规则 SQL 若带 JOIN，同一 record_id 可能出现多行：计数与取样都必须 DISTINCT，
-    # 否则命中数会大于实际记录数，与「命中数 = 埋入数」的对账口径冲突。
-    counted = "SELECT count(DISTINCT record_id) FROM (" + rule["sql"] + ") AS hit_rows"
+    post = POST_FILTERS.get(rule.get("post") or "")
+    if post is not None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        rows = execute(rule["sql"], conn, check_readonly=check_readonly)
+        hits_rows = [row for row in rows if post(row, now)]
+        total = len(hits_rows)
+        samples = sorted({str(row[0]) for row in hits_rows})[:limit]
+        return total, samples
+    counted = "SELECT count(*) FROM (" + rule["sql"] + ") AS hit_rows"
     sampled = (
-        "SELECT DISTINCT record_id FROM (" + rule["sql"] + ") AS hit_rows "
+        "SELECT record_id FROM (" + rule["sql"] + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(limit)
     )
     total = execute(counted, conn, check_readonly=check_readonly)[0][0]
@@ -494,6 +536,12 @@ def execute_rule(conn, rule, sample_limit, check_readonly=True, verify_plan_only
 
 def rule_record_ids(conn, rule, check_readonly=True):
     """取这条规则命中的全部 record_id（去重），用于跨规则重叠统计；超过上限则不展开。"""
+    post = POST_FILTERS.get(rule.get("post") or "")
+    if post is not None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        rows = execute(rule["sql"], conn, check_readonly=check_readonly)
+        ids = sorted({str(row[0]) for row in rows if post(row, now)})
+        return ids[: OVERLAP_SCAN_LIMIT + 1]
     sql = (
         "SELECT DISTINCT record_id FROM (" + rule["sql"] + ") AS hit_rows "
         "ORDER BY record_id LIMIT " + str(OVERLAP_SCAN_LIMIT + 1)
@@ -935,10 +983,10 @@ SQLITE_STEP_COLUMNS = (
 def _days_ago(days, hour=9, minute=0):
     """相对今天往前推若干天的时刻字符串。
 
-    Q08 的「未完成但已超期」分支按 now() - started_at 判定，sqlite 侧等价写法用
-    julianday('now')，所以样本时间必须相对当前日期，写死日历日期会随时间推移失稳。
+    Q08 的「未完成但已超期」分支由 Python 用 now - started_at 判定，所以样本时间
+    必须相对当前日期，写死日历日期会随时间推移失稳。
     """
-    # 用 UTC：sqlite 的 julianday('now') 也是 UTC，两边口径一致。
+    # 用 UTC：Python 侧 now 取 UTC aware，两边口径一致。
     moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
     return moment.replace(hour=hour, minute=minute, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -997,16 +1045,18 @@ def sqlite_cases():
          _ss("b-s8", "b-i4", "dup", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00"),
          _ss("b-s9", "b-i4", "dup", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00"),
          _ss("b-s10", "b-i5", "q05", "pending"),
+         # 同一个已完成实例上第二个待处理步骤：Q05 按步骤行计数，这里是第 2 条命中。
+         _ss("b-s10b", "b-i5", "q05b", "pending"),
          _ss("b-s11", "b-i6", "q06a", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-20 09:00:00"),
          _ss("b-s12", "b-i6", "q06b", "completed", started="2026-02-19 09:00:00", finished="2026-02-20 09:00:00", due="2026-02-21 09:00:00"),
          _ss("b-s13", "b-i8", "q07a", "completed", started="2026-02-02 09:00:00", finished="2026-02-02 10:00:00", assignee="staff-2"),
          _ss("b-s14", "b-i8", "q07b", "completed", started="2026-02-02 10:00:00", finished="2026-02-02 11:00:00", assignee="staff-2"),
-         _ss("b-s15", "b-i8", "q07c", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 12:00:00", assignee="staff-2"),
+         _ss("b-s15", "b-i8", "q07c", "completed", started="2026-02-02 11:00:00", finished="2026-02-02 12:00:00", assignee="staff-1"),
          _ss("b-s16", "b-i8", "q08a", "completed", started="2026-01-01 09:00:00", finished="2026-03-15 09:00:00"),
          _ss("b-s17", "b-i8", "q08b", "completed", started="2026-01-01 10:00:00", finished="2026-03-15 10:00:00"),
          # 未完成但已超期 30 天：started_at 相对今天往前推 40 天，finished_at 为空。
          _ss("b-s18", "b-i11", "q08c", "pending", started=_days_ago(40))],
-        _expect(q01=3, q02=2, q03=4, q04=2, q05=1, q06=2, q07=3, q08=3, q09=1, q10=2),
+        _expect(q01=3, q02=2, q03=4, q04=2, q05=2, q06=2, q07=2, q08=3, q09=1, q10=2),
     )
     nulls = (
         "null",
@@ -1102,18 +1152,9 @@ def run_selftest_rules():
                 _insert_sqlite(conn, "sop_step_run", SQLITE_STEP_COLUMNS, steps)
                 results = []
                 for rule in rules:
-                    sql_rule = rule
-                    if rule["id"] == "Q08":
-                        # sqlite 没有 interval / now()：用 julianday 等价改写这两处时间差表达式，
-                        # 两条分支（已完成耗时过长 / 未完成已超期）保持与 PG 版同构。
-                        sql_rule = dict(rule, sql=rule["sql"].replace(
-                            "s.finished_at - s.started_at > interval '30 days'",
-                            "(julianday(s.finished_at) - julianday(s.started_at)) > 30",
-                        ).replace(
-                            "now() - s.started_at > interval '30 days'",
-                            "(julianday('now') - julianday(s.started_at)) > 30",
-                        ))
-                    hits, samples = execute_rule(conn, sql_rule, SAMPLE_LIMIT, check_readonly=False)
+                    # 规则 SQL 原样执行：没有任何按方言改写 SQL 文本的分支，
+                    # Q08 的 30 天阈值在 POST_FILTERS 里用 Python 判定。
+                    hits, samples = execute_rule(conn, rule, SAMPLE_LIMIT, check_readonly=False)
                     entry = {
                         "id": rule["id"], "name": rule["name"], "level": rule["level"],
                         "target": rule["target"], "fix": rule["fix"], "sql_file": rule["sql_file"],
@@ -1140,8 +1181,8 @@ def run_selftest_rules():
                 print("[selftest-rules] " + name + " " + " ".join(q + "=" + str(actual[q]) for q in rule_ids) + " exit=" + str(code))
             finally:
                 conn.close()
-        assert totals == {"Q01": 4, "Q02": 3, "Q03": 6, "Q04": 2, "Q05": 1, "Q06": 3,
-                         "Q07": 3, "Q08": 3, "Q09": 1, "Q10": 2}, "累计命中不一致：" + str(totals)
+        assert totals == {"Q01": 4, "Q02": 3, "Q03": 6, "Q04": 2, "Q05": 2, "Q06": 3,
+                         "Q07": 2, "Q08": 3, "Q09": 1, "Q10": 2}, "累计命中不一致：" + str(totals)
         print("[selftest-rules] totals " + " ".join(q + "=" + str(totals[q]) for q in rule_ids))
         print("[selftest-rules] PASS " + str(checks) + " datasets, exit 0")
         return EXIT_OK

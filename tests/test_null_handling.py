@@ -72,7 +72,7 @@ def test_q05_ignores_soft_deleted_pending_rows(run_case, dsn, schema):
     insert_step(dsn, schema, mk_step(inst, "null-q05-live", "pending", "null_live", uid("staff-1"), None, None, ts(2026, 10, 16)))
     rule = _only_rule(run_case("null-q05-b", extra=["--rules", "Q05"])[1])
     assert rule["hits"] == 1
-    assert rule["samples"] == [inst["id"]]
+    assert rule["samples"] == [uid("null-q05-live")]
 
 def test_q06_null_due_at_is_not_before_instance_creation(run_case, dsn, schema):
     run_case("null-q06-load", dataset="clean")

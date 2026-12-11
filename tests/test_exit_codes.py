@@ -46,7 +46,7 @@ def test_restricting_to_a_blocker_rule_exits_one(run_case):
 def test_multiple_rule_ids_are_selected_in_file_order(run_case):
     proc, report = run_case("exit-multi", dataset="bad", extra=["--rules", "Q08,Q01,Q05"])
     assert [rule["id"] for rule in report["rules"]] == ["Q01", "Q05", "Q08"]
-    assert report["summary"]["total_hits"] == 3 + 1 + 3
+    assert report["summary"]["total_hits"] == 3 + 2 + 3
     assert proc.returncode == 1
 
 def test_missing_dsn_exits_two_with_config_message(run_case):

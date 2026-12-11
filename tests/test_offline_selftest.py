@@ -48,8 +48,8 @@ def _run_cli(extra, env=None, tmp_path=None):
     return proc
 
 
-def test_duplicate_rows_from_join_are_counted_once():
-    """规则 SQL 带 JOIN 时同一 record_id 会出现多行：命中数与样例都必须按 DISTINCT 去重。"""
+def test_every_violation_row_counts_as_one_hit():
+    """命中口径：一行命中 = 一条违规记录行；脚本用 count(*) 逐行统计，不再按 record_id 去重。"""
     import sqlite3
 
     conn = sqlite3.connect(":memory:")
@@ -59,7 +59,7 @@ def test_duplicate_rows_from_join_are_counted_once():
         "INSERT INTO t VALUES ('r1', 'x'), ('r2', 'x'), ('r3', 'y');\n"
         "INSERT INTO u VALUES ('u1', 'r1'), ('u2', 'r1'), ('u3', 'r2');\n"
     )
-    # r1 被 JOIN 出 2 行：不去重会数成 3 命中，去重后是 2 条记录。
+    # r1 被 JOIN 出 2 行：行级口径数 3 条命中；规则本身必须只投影违规行、不产生多余 JOIN 行。
     rule = {
         "id": "Q99",
         "name": "自测：JOIN 产生重复行",
@@ -70,9 +70,8 @@ def test_duplicate_rows_from_join_are_counted_once():
         "sql_file": "rules/selftest",
     }
     hits, samples = checker.execute_rule(conn, rule, 20, check_readonly=False)
-    assert hits == 2, hits
-    assert samples == ["r1", "r2"], samples
-    assert len(set(samples)) == len(samples)
+    assert hits == 3, hits
+    assert samples == ["r1", "r1", "r2"], samples
     conn.close()
 
 
@@ -277,7 +276,7 @@ def test_cli_selftest_rules_passes_without_dsn(tmp_path):
     env["PYTHONIOENCODING"] = "utf-8"
     proc = _run_cli(["--selftest-rules"], env=env, tmp_path=tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert "bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 Q07=3 Q08=3 Q09=1 Q10=2 exit=1" in proc.stdout
+    assert "bad Q01=3 Q02=2 Q03=4 Q04=2 Q05=2 Q06=2 Q07=2 Q08=3 Q09=1 Q10=2 exit=1" in proc.stdout
     assert "[selftest-rules] PASS 6 datasets, exit 0" in proc.stdout
 
 
@@ -375,3 +374,61 @@ def test_rule_sql_comes_only_from_rules_dir(tmp_path, monkeypatch):
     with pytest.raises(checker.ConfigError) as info:
         checker.load_rules(None)
     assert "不在 rules/ 目录内" in str(info.value)
+
+def test_rules_have_no_dialect_specific_time_expressions():
+    # PG 与 SQLite 执行同一份规则 SQL：规则里不允许出现 interval / now() 这类方言写法，
+    # 时间阈值（Q08 的 30 天）在脚本里用 Python 计算，不靠改写 SQL 文本适配方言。
+    for path in sorted(checker.RULES_DIR.glob("Q*.sql")):
+        body = "\n".join(
+            line for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.strip().startswith("--")
+        ).lower()
+        assert "interval" not in body, path.name
+        assert "now(" not in body, path.name
+        assert "julianday" not in body, path.name
+
+
+def test_selftest_rules_executes_rule_sql_verbatim():
+    source = (ROOT / "check_sop_data_quality.py").read_text(encoding="utf-8")
+    # 离线 runner 不得按方言替换 SQL 文本（第 18 轮删掉的 shim 回归守卫）。
+    assert 'rule["sql"].replace(' not in source
+    assert "julianday(" not in source
+
+
+def test_q05_counts_each_pending_step_on_a_completed_instance():
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE sop_instance (id TEXT PRIMARY KEY, status TEXT, deleted_at TEXT);\n"
+        "CREATE TABLE sop_step_run (id TEXT PRIMARY KEY, instance_id TEXT, status TEXT, deleted_at TEXT);\n"
+        "INSERT INTO sop_instance VALUES ('i1', 'completed', NULL);\n"
+        "INSERT INTO sop_step_run VALUES ('s1', 'i1', 'pending', NULL),\n"
+        "       ('s2', 'i1', 'pending', NULL), ('s3', 'i1', 'completed', NULL);\n"
+    )
+    rule = [item for item in checker.load_rules(None) if item["id"] == "Q05"][0]
+    hits, samples = checker.execute_rule(conn, rule, 20, check_readonly=False)
+    assert hits == 2, hits
+    assert samples == ["s1", "s2"], samples
+    conn.close()
+
+
+def test_q08_threshold_is_computed_in_python():
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE sop_step_run (id TEXT PRIMARY KEY, status TEXT, started_at TEXT,\n"
+        "       finished_at TEXT, deleted_at TEXT);\n"
+    )
+    long_ago = checker._days_ago(40)
+    recent = checker._days_ago(3)
+    conn.executemany(
+        "INSERT INTO sop_step_run VALUES (?, ?, ?, ?, NULL)",
+        [("s1", "completed", long_ago, None), ("s2", "completed", recent, None)],
+    )
+    rule = [item for item in checker.load_rules(None) if item["id"] == "Q08"][0]
+    hits, samples = checker.execute_rule(conn, rule, 20, check_readonly=False)
+    assert hits == 1, hits
+    assert samples == ["s1"], samples
+    conn.close()

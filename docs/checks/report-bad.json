@@ -1,10 +1,10 @@
 {
   "report_version": "1.0",
   "label": "bad",
-  "generated_at": "2026-12-11T20:18:29+08:00",
+  "generated_at": "2026-12-11T21:11:47+08:00",
   "database": {
     "server_version": "16.16",
-    "schema": "t3103_ev17"
+    "schema": "t3103_ev18"
   },
   "dsn_source": "环境变量 SOP_DB_DSN",
   "readonly": {
@@ -36,8 +36,8 @@
         "unchanged": true
       },
       "sop_step_run": {
-        "before": 36,
-        "after": 36,
+        "before": 37,
+        "after": 37,
         "unchanged": true
       }
     },
@@ -59,8 +59,8 @@
         "unchanged": true
       },
       "sop_step_run": {
-        "before": 36,
-        "after": 36,
+        "before": 37,
+        "after": 37,
         "unchanged": true
       },
       "sop_template_version": {
@@ -158,12 +158,13 @@
       "id": "Q05",
       "name": "已完成实例仍有待处理步骤",
       "level": "blocker",
-      "target": "sop_instance",
-      "fix": "核对实例状态与步骤状态谁是准的；步骤未做完就把实例回退为 in_progress，不要带着 pending 步骤报完成。",
+      "target": "sop_step_run",
+      "fix": "核对实例状态与步骤状态谁是准的；步骤没做完就把实例回退为 in_progress，不要带着 pending 步骤报完成。",
       "sql_file": "rules/Q05_completed_with_pending_step.sql",
-      "hits": 1,
+      "hits": 2,
       "samples": [
-        "844dbc1e-d212-56c2-b223-e8309292ecea"
+        "42b55a73-2eda-5714-8984-af0b422feb61",
+        "f0ecb0ca-7009-5303-b65d-30caca476a40"
       ],
       "samples_truncated": false,
       "error": null,
@@ -192,10 +193,9 @@
       "target": "sop_step_run",
       "fix": "把在办步骤转派给在职负责人；历史步骤保留原负责人但标注移交，复盘统计按转派后责任人归属。",
       "sql_file": "rules/Q07_disabled_assignee.sql",
-      "hits": 3,
+      "hits": 2,
       "samples": [
         "05405ca9-f129-536b-a2c8-b48d3f5f8e9d",
-        "6b2f2106-4244-5640-a73b-880ab60e0bb6",
         "a23aaf07-8b36-5e43-8017-05470c3a5664"
       ],
       "samples_truncated": false,
@@ -280,8 +280,8 @@
       },
       {
         "id": "Q05",
-        "expected": 1,
-        "actual": 1,
+        "expected": 2,
+        "actual": 2,
         "matched": true
       },
       {
@@ -292,8 +292,8 @@
       },
       {
         "id": "Q07",
-        "expected": 3,
-        "actual": 3,
+        "expected": 2,
+        "actual": 2,
         "matched": true
       },
       {

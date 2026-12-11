@@ -42,11 +42,11 @@ python check_sop_data_quality.py --selftest
 # 最后一行：[selftest] PASS 13 checks, exit 0
 
 python check_sop_data_quality.py --selftest-rules
-# 6 组固定样本跑 Q01–Q10；bad 组 Q01=3 Q02=2 Q03=4 Q04=2 Q05=1 Q06=2 Q07=3 Q08=3 Q09=1 Q10=2
+# 6 组固定样本跑 Q01–Q10；bad 组 Q01=3 Q02=2 Q03=4 Q04=2 Q05=2 Q06=2 Q07=2 Q08=3 Q09=1 Q10=2
 # 最后一行：[selftest-rules] PASS 6 datasets, exit 0
 
 python -m pytest -q -m "not db"
-# 38 passed, 49 deselected
+# 42 passed, 50 deselected
 ```
 
 `--selftest` 用内置假查询结果驱动与真实运行相同的统计/样例/级别/对账/报告/退出码代码；`--selftest-rules` 再用标准库 sqlite3 建内存库（org/site/staff_account/sop_template_version/sop_instance/sop_step_run 最小表结构），灌入 clean、bad 全类型、null 密集、软删、取消态、越界日期 6 组固定样本，直接复用产品代码的 `execute()` / `execute_rule()` 跑 Q01–Q10 并断言逐条命中、样例与报表字段。两者都不打开 socket，也不读 `SOP_DB_DSN`；数据库相关用例都标了 `db` 标记，离线时用 `-m "not db"` 跳过。
@@ -86,9 +86,9 @@ python check_sop_data_quality.py --schema t3103_demo --out-dir docs/checks --lab
 [Q02] blocker hits=2    samples=2   HIT
 [Q03] warning hits=4    samples=4   HIT
 [Q04] blocker hits=2    samples=2   HIT
-[Q05] blocker hits=1    samples=1   HIT
+[Q05] blocker hits=2    samples=2   HIT
 [Q06] warning hits=2    samples=2   HIT
-[Q07] blocker hits=3    samples=3   HIT
+[Q07] blocker hits=2    samples=2   HIT
 [Q08] warning hits=3    samples=3   HIT
 [Q09] warning hits=1    samples=1   HIT
 [Q10] warning hits=2    samples=2   HIT
@@ -161,14 +161,14 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 | Q02 | 已完成实例缺少结束时间 | blocker | sop_instance |
 | Q03 | 跳过步骤原因为空 | warning | sop_step_run |
 | Q04 | 同一实例同一步骤存在多条未取消记录 | blocker | sop_step_run |
-| Q05 | 已完成实例仍有待处理步骤 | blocker | sop_instance |
+| Q05 | 已完成实例仍有待处理步骤 | blocker | sop_step_run |
 | Q06 | 步骤截止时间早于实例创建时间 | warning | sop_step_run |
 | Q07 | 步骤负责人指向已停用账号 | blocker | sop_step_run |
 | Q08 | 单步耗时超过 30 天 | warning | sop_step_run |
 | Q09 | 实例引用的模板版本不存在 | warning | sop_instance |
 | Q10 | 实例站点不属于该组织 | warning | sop_instance |
 
-判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)；Q08 是两分支并集，含「未完成但相对今天已超期 30 天以上」的步骤。级别口径：会让复盘结论明显失真的记 blocker（Q01/Q02/Q04/Q05/Q07 五条，埋错集共命中 11 条），只让个别指标偏差的记 warning（Q03/Q06/Q08/Q09/Q10 五条，埋错集共命中 12 条），合计 23 条命中。
+判定口径、边界与修复建议见 [docs/rules.md](docs/rules.md)；Q08 的 SQL 只筛候选行（未完成但相对今天已超期 30 天以上的步骤也进候选），30 天阈值由脚本用 Python 判定，规则 SQL 里没有 `interval` / `now()`，**PostgreSQL 与 SQLite 执行同一份规则 SQL 文本**。命中口径是「一行命中 = 一条违规记录行」，按坏行逐条计数、不按实例去重，所以命中数与埋入数可以一一对账。级别口径：会让复盘结论明显失真的记 blocker（Q01/Q02/Q04/Q05/Q07 五条，埋错集共命中 11 条），只让个别指标偏差的记 warning（Q03/Q06/Q08/Q09/Q10 五条，埋错集共命中 12 条），合计 23 条命中。
 
 ## 埋入数对账
 
@@ -177,7 +177,7 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 ```json
 {
   "dataset": "bad",
-  "rules": {"Q01": 3, "Q02": 2, "Q03": 4, "Q04": 2, "Q05": 1, "Q06": 2, "Q07": 3, "Q08": 3, "Q09": 1, "Q10": 2}
+  "rules": {"Q01": 3, "Q02": 2, "Q03": 4, "Q04": 2, "Q05": 2, "Q06": 2, "Q07": 2, "Q08": 3, "Q09": 1, "Q10": 2}
 }
 ```
 
@@ -189,7 +189,7 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 | --- | --- | --- | --- |
 | 干净 | `python fixtures/populate_clean.py --schema t3103_demo` | 4 实例 / 9 步骤 | 全部 0 命中，退出码 0 |
 | 埋错 | `python fixtures/populate_bad.py --schema t3103_demo` | 18 实例 / 36 步骤 | 23 命中（blocker 11 / warning 12），退出码 1 |
-| 只有 warning | `python fixtures/populate_warnings.py --schema t3103_demo` | 5 实例 / 11 步骤 | 仅 Q03 命中 2 条，退出码 0 |
+| 只有 warning | `python fixtures/populate_warnings.py --schema t3103_demo` | 5 实例 / 11 步骤 | 只含 warning 级缺陷，期望 2 条命中，退出码 0 |
 
 数据全部虚构：组织名是「虚构示例空间」，人名是「示例员工」，ID 由固定命名空间的 uuid5 生成，重复载入结果一致。载入脚本按 `--schema` 建一次性 schema 并写入桩表，不会碰 `public`。
 
@@ -197,11 +197,11 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM sop_
 
 ```bash
 export SOP_DB_DSN='postgresql://checker@db.example.internal:5432/member_space'
-python -m pytest tests -q          # 全部 87 条
-python -m pytest tests -q -m "not db"   # 离线 38 条，不需要数据库
+python -m pytest tests -q          # 全部 92 条
+python -m pytest tests -q -m "not db"   # 离线 42 条，不需要数据库
 ```
 
-49 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且已进只读事务、一条规则未跑 / 格式开关）、`test_readonly.py`（行数不变、全 schema 逐表行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词、规则改写 PUT/INSERT 被拒、`--verify-plan` 开关默认关闭、显式开启后每条规则都有计划校验）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 38 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
+50 条数据库用例覆盖四项验收：`test_rule_hits.py`（10 条规则逐条命中数、样例落在埋入记录上、样例上限 20、对账不一致路径、干净集零命中）、`test_exit_codes.py`（干净 0 / blocker 1 / 只有 warning 0 / `--strict` 1 / 缺 DSN 2 / 未知规则 2 / 权限不足 3 且已进只读事务、一条规则未跑 / 格式开关）、`test_readonly.py`（行数不变、全 schema 逐表行数不变、只读事务拒绝写、`pg_stat` 写计数不动、静态扫描、规则首词、规则改写 PUT/INSERT 被拒、`--verify-plan` 开关默认关闭、显式开启后每条规则都有计划校验）、`test_null_handling.py`（NULL 与空串、软删除、取消态不被误判）、`test_dialect_parity.py`（同一份 bad 数据集在 PG16 与 SQLite 上逐规则命中数一致）。每个用例建一个 `t3103_t_<随机>` schema，结束先按依赖反序删表、再删 schema（不带级联删除）。另有 42 条离线用例（`test_offline_selftest.py`）：连接串解析（含 `@ : / %` 与空格口令、URI 与 keyword 两种写法）、口令脱敏、只读语句扫描、假数据命中与样例截断、报告字段完整性、退出码映射、`--selftest` / `--selftest-rules` 子进程实跑、规则 SQL 无 interval/now 的静态守卫、离线 runner 不改写 SQL 文本的回归守卫、Q05 按 pending 步骤行计数、Q08 阈值在 Python 侧判定、口令文件（首行/空文件）、命令行口令拒绝、`PGPASSWORD` 读取一次即移除、权限判定（缺表/缺 SELECT/只读角色无 CREATE）。
 
 没设 `SOP_DB_DSN` 时数据库相关用例自动 skip，离线用例照常跑。
 
@@ -246,7 +246,8 @@ python check_sop_data_quality.py --out-dir artifacts/sop-quality --label pre-rev
 | `selftest-rules.txt` | `--selftest-rules` 六组样本的 10 规则命中矩阵与退出码 |
 | `privilege-check.txt` | 前置权限检查：正常角色与受限角色的实际输出、退出码 3 |
 | `plan-check.txt` | `--verify-plan` 诊断下 10 条规则逐条 EXPLAIN (FORMAT JSON) 前后各表行数，delta 全 0 |
-| `pytest-offline.txt` / `pytest-summary.txt` | 离线 38 条与全部 87 条用例的计数与退出码 |
+| `dialect-parity.txt` | 同一份 bad 数据集、同一份规则 SQL 在 PG16 与 SQLite 上的逐规则命中数对照，parity=ok |
+| `pytest-offline.txt` / `pytest-summary.txt` | 离线 42 条与全部 92 条用例的计数与退出码 |
 
 ## 许可
 

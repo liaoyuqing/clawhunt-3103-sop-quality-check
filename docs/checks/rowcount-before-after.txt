@@ -4,7 +4,7 @@ site	bad	3	3	0
 staff_account	bad	4	4	0
 sop_template_version	bad	3	3	0
 sop_instance	bad	18	18	0
-sop_step_run	bad	36	36	0
+sop_step_run	bad	37	37	0
 org	clean	2	2	0
 site	clean	3	3	0
 staff_account	clean	4	4	0
